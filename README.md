@@ -3,8 +3,8 @@
 **Open-source, MIT-licensed, cross-platform music player and library manager.**
 A familiar iTunes-style app without the bloat.
 
-> **Status: pre-alpha.** Right now TuneCraft is a Hello World that proves the toolchain
-> builds and can see your audio output devices. It does not play music yet. See [ROADMAP.md](ROADMAP.md).
+> **Status: pre-alpha.** The playback engine spike works: it plays a queue of files gapless
+> (`cargo run --example gapless`), but there is no library or real UI yet. See [ROADMAP.md](ROADMAP.md).
 
 ## Goals
 
@@ -13,6 +13,7 @@ A familiar iTunes-style app without the bloat.
 - **Gapless by default**, fast on 100,000+ track libraries, light on memory.
 - **Windows, macOS and Linux** from one codebase.
 - **Your files, your rules.** Smart playlists, tag editing, file organizing and duplicate finding are built in, not plugin hunts.
+- **Optional AI help, later:** bring your own API key (or a local model) to assist with sorting, renaming, fingerprinting, artwork and metadata cleanup. Every change is previewed first, and only metadata is ever sent. See [ROADMAP.md](ROADMAP.md).
 - **MIT licensed.** No code is copied from GPL players.
 
 ## The preview-before-write promise
@@ -30,7 +31,7 @@ Reading your library is always safe. Writing is always explicit.
 | Layer | Choice |
 |---|---|
 | App shell | [Tauri 2](https://tauri.app) (Rust) |
-| Audio decode / output | symphonia / cpal (cpal is wired up now; symphonia comes in the spike) |
+| Audio decode / resample / output | symphonia / rubato / cpal |
 | Tags | lofty (planned) |
 | Library database | SQLite via rusqlite (planned) |
 | UI | React + TypeScript + Vite |
@@ -74,6 +75,7 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo run --example devices    # prints your audio output devices
+cargo run --release --example gapless -- a.mp3 b.flac   # plays files back to back and logs the join
 cd ..
 npm run build                  # type-check and bundle the UI
 ```
@@ -89,3 +91,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). AI coding agents: read [AGENTS.md](AGENT
 ## License
 
 [MIT](LICENSE) © 2026 Chris Patterson
+

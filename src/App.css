@@ -50,3 +50,20 @@ ul {
     background-color: #1b1d21;
   }
 }
+
+textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+}
+
+.row input[type="range"] {
+  flex: 1;
+}

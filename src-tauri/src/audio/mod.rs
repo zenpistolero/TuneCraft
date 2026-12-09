@@ -1,12 +1,17 @@
-//! Audio: output devices now; playback engine later.
+//! Audio: output devices and the gapless playback engine.
 //!
-//! Planned ownership of this module:
-//! - decoding (symphonia) with gapless trimming, preloading the next track on another thread
-//! - resampling to one fixed output rate (rubato) so the device is never reopened between tracks
-//! - output (cpal), device selection, and later exclusive mode (WASAPI / CoreAudio)
-//! - ReplayGain, volume, queue, shuffle and repeat state
+//! - [`decode`]: one file as f32 samples at the device rate and channel count (symphonia + rubato)
+//! - [`pipeline`]: the track queue; pre-opens the next track so samples flow with no gap
+//! - [`engine`]: worker thread plus the cpal output callback, with play/pause/next/seek/volume
 //!
-//! Playback must stay in Rust, never in the webview.
+//! Still to come: ReplayGain, shuffle and repeat, device selection, exclusive mode (WASAPI /
+//! CoreAudio). Playback must stay in Rust, never in the webview.
+
+pub mod decode;
+pub mod engine;
+pub mod pipeline;
+
+pub use engine::{Engine, Status, Transition};
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use serde::Serialize;
