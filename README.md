@@ -1,0 +1,91 @@
+# TuneCraft
+
+**Open-source, MIT-licensed, cross-platform music player and library manager.**
+A familiar iTunes-style app without the bloat.
+
+> **Status: pre-alpha.** Right now TuneCraft is a Hello World that proves the toolchain
+> builds and can see your audio output devices. It does not play music yet. See [ROADMAP.md](ROADMAP.md).
+
+## Goals
+
+- **Familiar first.** Source list on the left, songs/albums in the middle, now-playing bar, search box at top.
+  If you have used iTunes, MusicBee or Winamp, you already know how to use it.
+- **Gapless by default**, fast on 100,000+ track libraries, light on memory.
+- **Windows, macOS and Linux** from one codebase.
+- **Your files, your rules.** Smart playlists, tag editing, file organizing and duplicate finding are built in, not plugin hunts.
+- **MIT licensed.** No code is copied from GPL players.
+
+## The preview-before-write promise
+
+TuneCraft never changes your music files without showing you first:
+
+1. **Plan:** every bulk change (tag edits, renames, moves, deletes) builds a plan you can read, with a per-file before/after diff.
+2. **Dry run:** nothing is written until you confirm.
+3. **Backup and undo:** originals are backed up (or the change is journaled) so any batch can be undone.
+
+Reading your library is always safe. Writing is always explicit.
+
+## Tech stack
+
+| Layer | Choice |
+|---|---|
+| App shell | [Tauri 2](https://tauri.app) (Rust) |
+| Audio decode / output | symphonia / cpal (cpal is wired up now; symphonia comes in the spike) |
+| Tags | lofty (planned) |
+| Library database | SQLite via rusqlite (planned) |
+| UI | React + TypeScript + Vite |
+
+Playback runs in Rust, not in the webview, so it behaves the same on all three operating systems.
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Research behind these choices: [docs/research/](docs/research/).
+
+## Build from source
+
+Common to all platforms: [Node.js](https://nodejs.org) 22 or newer and [Rust](https://rustup.rs) (stable, via rustup).
+
+```
+git clone https://github.com/zenpistolero/TuneCraft.git
+cd TuneCraft
+npm install
+npm run tauri dev          # run the app with hot reload
+npm run tauri build -- --debug --no-bundle   # compile only, no installer
+```
+
+### Windows
+- Visual Studio 2022 Build Tools with the **Desktop development with C++** workload.
+- WebView2 runtime (already included in Windows 10/11).
+- Rust target: `stable-x86_64-pc-windows-msvc` (the rustup default on Windows).
+
+### macOS
+- Xcode Command Line Tools: `xcode-select --install`
+
+### Linux (Debian/Ubuntu)
+```
+sudo apt update
+sudo apt install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev \
+  libssl-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev pkg-config
+```
+Other distributions: see the [Tauri prerequisites](https://tauri.app/start/prerequisites/) and install your ALSA (Advanced Linux Sound Architecture) development package.
+
+## Checks
+
+```
+cd src-tauri
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo run --example devices    # prints your audio output devices
+cd ..
+npm run build                  # type-check and bundle the UI
+```
+
+## Project layout
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). In short: `src-tauri/` is the Rust core, `src/` is the UI, `docs/` holds plans and research.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). AI coding agents: read [AGENTS.md](AGENTS.md) first.
+
+## License
+
+[MIT](LICENSE) © 2026 Chris Patterson
