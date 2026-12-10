@@ -20,8 +20,9 @@ TuneCraft is an MIT-licensed, cross-platform (Windows, macOS, Linux) music playe
 2. **Tests and examples must never touch real user libraries.** Use small generated fixtures in a temp directory.
 3. **No GPL/LGPL/proprietary code, assets or text.** Do not copy or port from Strawberry, Clementine, Tauon, Dopamine, Lollypop, Rhythmbox, Quod Libet, Navidrome, Feishin, Jellyfin, Winamp, etc. Implement behavior from public docs and user-visible behavior. Permissive projects (for example Museeks, MIT) may be studied with attribution. Dependencies must be MIT, Apache-2.0, BSD or similarly permissive (MPL-2.0 such as symphonia is allowed); check before adding one.
 4. **Playback stays in Rust.** Do not use HTML `<audio>` or Web Audio for the engine (gapless and cross-OS behavior are unreliable in webviews).
-5. **Do not run `git init` or push** unless the maintainer asks. Main branch only; no branches or forks. After a major completed step in an existing repo, make a **local** commit with a plain, descriptive message. Avoid docs-only commits unless substantial.
+5. **Do not run `git init`.** The maintainer has approved pushing TuneCraft to origin main after each successful milestone, so there is no need to ask (solo project). Push after each successful milestone. Main branch only; no branches or forks. After each successful milestone, make a commit with a plain, descriptive message. Avoid docs-only commits unless substantial.
 6. Do not add secrets, tokens or personal paths to the repo.
+7. **Never output audio to the HDMI device** (the monitor) in tests or examples. Choose a non-HDMI output device explicitly.
 
 ## Verification loop
 

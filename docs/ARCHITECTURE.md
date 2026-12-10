@@ -36,7 +36,7 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 ## Principles
 
 - **Audio lives in Rust.** Decode with symphonia, resample with rubato, output with cpal. The device stays open between tracks so gapless joins are sample-accurate. The UI only sends commands ("play", "seek") and receives state events.
-- **The database is a cache of your files**, plus things files cannot hold (play counts, smart playlists). Deleting it never loses music. Tags live in the files.
+- **The database is a cache of your files**, plus things files cannot hold (play counts, smart playlists). Deleting it never loses music. Tags live in the files. Database choice: SQLite via rusqlite (MIT) with FTS5 for search; the files and tags are the source of truth and the DB is a rebuildable index ([FORMATS.md](FORMATS.md)).
 - **Writes are planned.** The tag/organizer code produces a plan (list of intended changes), a preview, then applies it with backups and an undo journal.
 - **Big libraries.** The UI renders only visible rows (virtualization); sorting, filtering and search happen in SQLite/Rust.
 - **Portable.** No platform-specific code outside small, isolated modules (exclusive-mode output, media keys).

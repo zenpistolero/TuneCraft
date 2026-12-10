@@ -37,7 +37,7 @@ Reading your library is always safe. Writing is always explicit.
 | UI | React + TypeScript + Vite |
 
 Playback runs in Rust, not in the webview, so it behaves the same on all three operating systems.
-Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Research behind these choices: [docs/research/](docs/research/).
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Format and database policy: [docs/FORMATS.md](docs/FORMATS.md). Research behind these choices: [docs/research/](docs/research/).
 
 ## Build from source
 
