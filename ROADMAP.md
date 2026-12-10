@@ -9,6 +9,12 @@ Full reasoning: [docs/research/plan.md](docs/research/plan.md).
 - [ ] Big-list prototype: 150,000 synthetic tracks in SQLite with a virtualized table; confirm scroll and search speed
 - [ ] Decision gate: if both pass, commit to this stack
 
+## Current milestone: moved-file tracking
+Keep ratings, favorites, counts, custom fields and playlist membership when files move, are renamed, or get their tags edited.
+- An audio-content hash per track (the audio data only, so tag edits, renames and moves do not change it), computed in the background after a scan, incrementally and resumable.
+- Files that disappear become orphans (their user data and playlist entries are kept). A new file with a matching hash takes the history back; a new copy of a file that still exists inherits it by copy. Every relink is logged.
+- Cover finder gains the Windows Media Player file names and more image formats.
+
 ## Phase 1 — MVP alpha (4–6 weeks, Windows first)
 - Library (done so far: ratings (stars, half-star capable), favorite and 4 custom fields in the database that survive rescans, column chooser, multi-column sort; one folder, background scan, folder watching that rescans on add, change and remove, SQLite + FTS5, incremental rescan, virtualized songs table, device choice with fallback to a non-HDMI output, play and skip counts): multiple folders, tolerate offline drives, import iTunes/Apple Music library XML (play counts, ratings, playlists)
 - Views (done so far: Songs table, virtualized album grid with cover art from embedded pictures or cover/folder/front images, instant search): column browser (Genre / Artist / Album), more cover file names, cover art for albums split across folders
@@ -71,12 +77,34 @@ Planned only, nothing here is built yet.
 - **Tags:** existing TBPM (ID3), tmpo (MP4) and Vorbis BPM tags are respected and take precedence over detection. Optional key display in Camelot notation for DJs.
 - **Today:** 205 of 54,773 tracks in the current library have a BPM tag.
 
+## Settings and preferences page (planned)
+One page, many tabs, kept simple. Planned tabs: General, Library, Organization levels, Playback and Devices, Metadata and Art sources, Analysis (BPM and key), AI and API keys, Agent control, Backup, Advanced.
+- **Search box across all settings:** typing jumps to matching settings in any tab, so nobody has to know which tab holds what.
+- **Basic and advanced toggle:** basic (the default) shows only the common options; advanced reveals the power options (custom field names, thread counts, cache sizes, rate limits, agent API port).
+- **Safe defaults:** a fresh install changes nothing on disk. Everything that writes files, calls the network or spends money is off until the user turns it on.
+- **Short help text under every setting**, and a "reset this tab to defaults" button.
+- **Dry-run previews:** any setting that makes TuneCraft touch files (tag writing, sidecar files, organizing, backups into the music folder) shows what would change, with a before/after list, before it can be switched on; the preview, journal and undo rules from the Library organization levels section apply.
+- **Keys:** API keys are stored locally, shown masked, and never leave the machine except in calls to the service they belong to.
+- The goal: many tabs, but every tab short, searchable and safe, so the page stays straightforward.
+
+## Online art sources (planned)
+- **Cover Art Archive** (MusicBrainz) is the default: it needs no key. Respect MusicBrainz's limit of 1 request per second, send a proper User-Agent (app name, version and a contact URL), and look albums up by MusicBrainz release id (from file tags, a fingerprint match, or a search by artist and album).
+- **Cache for display only:** downloaded art lives in the thumbnail cache in the app data folder. It is never bundled or redistributed, and never written into the music folder unless the user chooses the sidecar or embed levels.
+- **Discogs, Last.fm and fanart.tv are opt-in,** each with the user's own key and subject to that service's terms (rate limits, attribution, no bulk re-hosting).
+- A local source always wins over an online one, and nothing is downloaded until the user turns online art on.
+
+## Acoustic fingerprinting (planned)
+- **Purpose:** relink re-encoded files (the audio-content hash only catches byte-identical audio), and identify tracks for metadata fixes through AcoustID and MusicBrainz, always with a review screen.
+- **Licensing:** prefer a pure-Rust MIT or BSD implementation. `rusty-chromaprint` (MIT) is a port of Chromaprint; because the original Chromaprint library is LGPL-2.1, check where the port's code comes from before depending on it. Linking libchromaprint itself (LGPL-2.1) is acceptable only if needed, and only dynamically linked. Writing our own implementation from the published algorithm is the fallback.
+- **AcoustID web service:** needs an application API key and has its own terms (free for non-commercial use, a rate limit of about 3 requests per second); only fingerprints and durations are sent, never audio.
+
 ## Later
 - **Tag writeback:** write ratings, favorites and other user data back to file tags (opt-in, through the plan, preview and undo flow). See Library organization levels above. Until then everything the user sets lives in the database only.
 - Plugin and theme API (sandboxed), Subsonic/Navidrome client, remote-control web UI, local sonic-similarity radio, word-synced lyrics, classical-music views, podcasts, internet radio, device sync
 
 ## Non-goals (for now)
 iPhone sync, streaming-service playback and DRM (Digital Rights Management), video, a store.
+
 
 
 
