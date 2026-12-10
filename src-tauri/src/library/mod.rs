@@ -180,6 +180,28 @@ fn read_track(f: &Found) -> Option<Track> {
         let text = |s: Option<std::borrow::Cow<'_, str>>| {
             s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
         };
+        let key = |k: ItemKey| {
+            tag.get_string(k)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(String::from)
+        };
+        track.composer = key(ItemKey::Composer);
+        track.comment = text(tag.comment());
+        track.grouping =
+            key(ItemKey::ContentGroup).or_else(|| key(ItemKey::AppleId3v2ContentGroup));
+        track.bpm = key(ItemKey::IntegerBpm)
+            .and_then(|v| v.parse::<i64>().ok())
+            .or_else(|| {
+                key(ItemKey::Bpm)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map(|v| v.round() as i64)
+            });
+        // Whole-star rating from ID3 POPM, Vorbis RATING, MP4 rate and so on (lofty maps them).
+        track.seed_rating = tag
+            .ratings()
+            .next()
+            .map(|p| i64::from(u8::from(p.rating)) * 20);
         track.title = text(tag.title()).or(track.title);
         track.artist = text(tag.artist());
         track.album = text(tag.album());
@@ -197,6 +219,8 @@ fn read_track(f: &Found) -> Option<Track> {
     let props = tagged.properties();
     track.duration_ms = Some(props.duration().as_millis() as i64);
     track.sample_rate = props.sample_rate().map(i64::from);
+    track.bit_depth = props.bit_depth().map(i64::from);
+    track.channels = props.channels().map(i64::from);
     track.bitrate = props
         .audio_bitrate()
         .or_else(|| props.overall_bitrate())
@@ -223,6 +247,7 @@ fn codec_name(ft: FileType, ext: &str) -> String {
 mod tests {
     use super::*;
     use lofty::config::WriteOptions;
+    use lofty::tag::items::popularimeter::{Popularimeter, StarRating};
     use lofty::tag::{Tag, TagType};
     use std::path::PathBuf;
 
@@ -249,6 +274,17 @@ mod tests {
 
     /// Creates a WAV in the temp folder and tags it there (never touches real music).
     fn make_track(dir: &Path, name: &str, title: &str, artist: &str, album: &str) -> PathBuf {
+        make_rated(dir, name, title, artist, album, None)
+    }
+
+    fn make_rated(
+        dir: &Path,
+        name: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        stars: Option<StarRating>,
+    ) -> PathBuf {
         let path = dir.join(name);
         write_wav(&path);
         let mut tag = Tag::new(TagType::Id3v2);
@@ -257,6 +293,11 @@ mod tests {
         tag.set_album(album.into());
         tag.set_genre("Rock".into());
         tag.set_track(3);
+        tag.insert_text(ItemKey::Composer, "Test Composer".into());
+        if let Some(stars) = stars {
+            let rating = Popularimeter::musicbee(stars, 0);
+            tag.insert_text(ItemKey::Popularimeter, rating.to_string());
+        }
         tag.save_to_path(&path, WriteOptions::default()).unwrap();
         path
     }
@@ -266,7 +307,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tunecraft-scan-{}", std::process::id()));
         let sub = dir.join("Artist").join("Album");
         std::fs::create_dir_all(&sub).unwrap();
-        make_track(&sub, "a.wav", "Alpha Song", "The Testers", "First Album");
+        make_rated(
+            &sub,
+            "a.wav",
+            "Alpha Song",
+            "The Testers",
+            "First Album",
+            Some(StarRating::Four),
+        );
         let b = make_track(&sub, "b.wav", "Beta Tune", "The Testers", "First Album");
         let c = make_track(&sub, "c.wav", "Gamma Ray", "Other Band", "Second Album");
         std::fs::write(sub.join("notes.txt"), "not music").unwrap();
@@ -282,13 +330,27 @@ mod tests {
             (4, 3, 1, 0)
         );
         assert_eq!(db.count("").unwrap(), 3);
-        let rows = db.page("", "title", false, 0, 10).unwrap();
+        let by_title = [crate::db::SortKey {
+            key: "title".into(),
+            desc: false,
+        }];
+        let rows = db.page("", &by_title, 0, 10).unwrap();
         assert_eq!(rows[0].title.as_deref(), Some("Alpha Song"));
         assert_eq!(rows[0].artist.as_deref(), Some("The Testers"));
         assert_eq!(rows[0].album.as_deref(), Some("First Album"));
         assert_eq!(rows[0].genre.as_deref(), Some("Rock"));
         assert!(rows[0].duration_ms.unwrap() >= 90, "duration was read");
         assert_eq!(db.count("testers").unwrap(), 2, "artist is searchable");
+        assert_eq!(rows[0].composer.as_deref(), Some("Test Composer"));
+        assert_eq!(rows[0].channels, Some(1));
+        assert_eq!(rows[0].bit_depth, Some(16));
+        assert_eq!(
+            rows[0].rating,
+            Some(80),
+            "four stars in the tag seeds a rating of 80"
+        );
+        assert_eq!(rows[1].rating, None, "unrated files stay unrated");
+        assert_eq!(db.count("composer").unwrap(), 3, "composer is searchable");
 
         // Rescan with no changes: nothing is re-read.
         let s2 = scan(&mut db, &dir, &quiet).unwrap();

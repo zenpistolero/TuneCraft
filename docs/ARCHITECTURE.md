@@ -38,6 +38,7 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 - **Scan:** walks the chosen folder, reads tags and properties with lofty on a rayon thread pool, and writes in one transaction. A rescan skips files whose modified time and size are unchanged and removes rows for deleted files. A missing folder is an error and never empties the library. Music files are only opened for reading.
 - **Database:** SQLite (rusqlite, bundled) in the app data directory, never in the music folder. Versioned migrations use PRAGMA user_version. The tracks table has an FTS5 index (external content, kept in sync by triggers); search turns each typed word into a prefix match.
 - **UI table:** the songs table is virtualized and loads 200-row pages on demand (sorting and search happen in SQL); "play from here" asks Rust for the paths from that row onward.
+- **User data:** rating (0-100, 5 stars with half steps), favorite, play and skip counts, last played, first-seen date and four custom text fields live in a separate `user_data` table keyed by path. Rescans and index rebuilds never delete it, and a file's tag rating only seeds the rating once on first import. Ratings are stored in the database only; TuneCraft does not write tags yet. Moving a file loses its user data until path relinking exists.
 - **Settings:** output device and library folder are saved in settings.json in the app data directory.
 - **Known gaps:** CAF, MKA, MKV and WebM are indexed by file name only (lofty cannot read their tags); no file watching, albums view or playlists yet.
 
@@ -66,5 +67,6 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 - Later: musicbrainz_rs, rusty_chromaprint, biquad
 
 Licenses are tracked in [docs/research/plan.md](research/plan.md) section 4. Add `cargo-deny` and a generated third-party license file during repo hardening.
+
 
 

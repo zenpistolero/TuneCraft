@@ -4,7 +4,8 @@
 A familiar iTunes-style app without the bloat.
 
 > **Status: pre-alpha.** You can scan a music folder into a searchable library, browse it in a fast songs table,
-> and double-click to play gapless through your chosen output device. Playlists, tag editing and albums come next.
+> and double-click to play gapless through your chosen output device. You can rate tracks (half stars), mark favorites,
+> fill four custom fields, pick columns and sort by several columns. Playlists, tag editing and albums come next.
 > See [ROADMAP.md](ROADMAP.md).
 
 ## Goals
@@ -93,5 +94,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). AI coding agents: read [AGENTS.md](AGENT
 ## License
 
 [MIT](LICENSE) © 2026 Chris Patterson
+
 
 

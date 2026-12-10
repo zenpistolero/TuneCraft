@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager, State};
 
 use audio::{Engine, Status};
-use db::{Db, TrackRow};
+use db::{Db, SortKey, TrackRow};
 use settings::Settings;
 
 /// Everything the commands share.
@@ -119,13 +119,12 @@ fn track_count(app: State<App>, search: String) -> Result<i64, String> {
 fn track_page(
     app: State<App>,
     search: String,
-    sort: String,
-    desc: bool,
+    sorts: Vec<SortKey>,
     offset: i64,
     limit: i64,
 ) -> Result<Vec<TrackRow>, String> {
     app.db()?
-        .page(&search, &sort, desc, offset, limit.clamp(1, 1000))
+        .page(&search, &sorts, offset, limit.clamp(1, 1000))
 }
 
 /// Plays the songs table from row `offset` to the end through the gapless engine.
@@ -133,13 +132,35 @@ fn track_page(
 fn play_from(
     app: State<App>,
     search: String,
-    sort: String,
-    desc: bool,
+    sorts: Vec<SortKey>,
     offset: i64,
 ) -> Result<(), String> {
-    let paths = app.db()?.paths_from(&search, &sort, desc, offset)?;
+    let paths = app.db()?.paths_from(&search, &sorts, offset)?;
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     app.with_engine(|e| e.play(paths, 0.0))
+}
+
+/// Sets a track's rating, 0-100 (20 per star, 10 per half star); `None` clears it.
+/// Stored in the database only; the file's tags are never changed.
+#[tauri::command]
+fn set_rating(app: State<App>, path: String, rating: Option<i64>) -> Result<(), String> {
+    app.db()?.set_rating(&path, rating)
+}
+
+#[tauri::command]
+fn set_favorite(app: State<App>, path: String, favorite: bool) -> Result<(), String> {
+    app.db()?.set_favorite(&path, favorite)
+}
+
+/// Sets custom field `slot` (1 to 4); `None` or empty clears it.
+#[tauri::command]
+fn set_custom(
+    app: State<App>,
+    path: String,
+    slot: u8,
+    value: Option<String>,
+) -> Result<(), String> {
+    app.db()?.set_custom(&path, slot, value.as_deref())
 }
 
 #[tauri::command]
@@ -216,6 +237,9 @@ pub fn run() {
             track_count,
             track_page,
             play_from,
+            set_rating,
+            set_favorite,
+            set_custom,
             pause,
             resume,
             next,

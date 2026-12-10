@@ -38,3 +38,17 @@ html, body, #root { height: 100%; margin: 0; }
 @media (prefers-color-scheme: dark) {
   :root { color: #e6e8eb; background-color: #1b1d21; }
 }
+
+.row.head, .row.body { display: grid; }
+.cell.num, .cell.time, .cell.size { text-align: right; }
+.stars { cursor: pointer; letter-spacing: 1px; white-space: nowrap; }
+.star.empty { color: #8886; }
+.star.full { color: #f5a623; }
+.star.half { background: linear-gradient(90deg, #f5a623 50%, #8886 50%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.heart { cursor: pointer; opacity: 0.5; }
+.heart.on { color: #e0245e; opacity: 1; }
+.editable { display: block; min-height: 18px; cursor: text; }
+.inline { width: 100%; box-sizing: border-box; font: inherit; padding: 0 2px; }
+.chooser { position: relative; }
+.chooser summary { cursor: pointer; user-select: none; }
+.chooser .menu { position: absolute; right: 0; z-index: 5; max-height: 60vh; overflow-y: auto; padding: 0.4rem 0.6rem; background: Canvas; border: 1px solid #8886; display: flex; flex-direction: column; gap: 2px; white-space: nowrap; }
