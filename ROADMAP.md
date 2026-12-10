@@ -62,6 +62,15 @@ Every action that changes files gets a dry-run preview (before/after), a journal
 - **Scheduled DB backup:** a compressed (zip or zstd) SQLite online backup, with rotation (keep N). It is off by default, since the app otherwise never writes into the music folder. The user can opt in to a destination inside the music folder, or choose any other folder.
 - **User-data export/import:** a portable JSON or CSV file of ratings, favorites, plays and custom fields, keyed by path (with a tag-based match as a fallback), so user data survives a fresh install or moved files.
 
+## Audio analysis: BPM and key detection (planned)
+Planned only, nothing here is built yet.
+- **Background job** that analyzes tracks with no BPM or key tag. We write our own implementation of published methods: onset detection plus tempo autocorrelation for BPM, and chroma plus key-profile matching for key.
+- **License:** no GPL/AGPL code (aubio, Essentia and Mixxx are excluded). MIT, BSD or Apache-2.0 crates are fine if they suit the job.
+- **Stored in the database:** BPM and key, each with a column showing whether the value came from a tag or from detection, and a confidence value. Writing results back to files follows the library organization levels above.
+- **Correction and overrides:** half- and double-tempo correction, a tap-tempo button for a manual override, and manual key editing.
+- **Tags:** existing TBPM (ID3), tmpo (MP4) and Vorbis BPM tags are respected and take precedence over detection. Optional key display in Camelot notation for DJs.
+- **Today:** 205 of 54,773 tracks in the current library have a BPM tag.
+
 ## Later
 - **Tag writeback:** write ratings, favorites and other user data back to file tags (opt-in, through the plan, preview and undo flow). See Library organization levels above. Until then everything the user sets lives in the database only.
 - Plugin and theme API (sandboxed), Subsonic/Navidrome client, remote-control web UI, local sonic-similarity radio, word-synced lyrics, classical-music views, podcasts, internet radio, device sync
