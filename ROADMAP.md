@@ -49,8 +49,21 @@ One local API core (localhost HTTP/WebSocket) that owns playback and library act
 - The bring-your-own-key AI playlists and library assistant call the same actions, so they get the same preview and undo rules.
 - **Skins and alternate layouts are planned,** so playback and library logic stay in Rust behind this API and never depend on the UI.
 
+## Library organization levels (planned)
+A settings checklist with four levels. Each level includes the ones before it and is opt-in. Planned only, nothing here is built yet.
+1. **DB only (the default):** everything the user sets lives in the database. Files are never touched, and the music folder can be read-only.
+2. **Write tags into files:** a per-group checklist: basic tags, artwork (with a size cap), lyrics, ratings, play counts and custom fields. Ratings carry a warning that apps disagree on the format (ID3 POPM email/scale, Vorbis RATING vs FMPS_RATING, MP4 rate), so another app may show a different value or ignore it. Play counts and custom fields have no standard tag in most formats and need a documented mapping.
+3. **Sidecar files:** write cover.jpg and .lrc lyrics next to the tracks instead of embedding them.
+4. **Organize files:** move or rename by a template such as `Album Artist/Year - Album/NN Title`.
+
+Every action that changes files gets a dry-run preview (before/after), a journal with an undo log, and backups, and nothing is applied without confirmation.
+
+**Backup and portability of the database**
+- **Scheduled DB backup:** a compressed (zip or zstd) SQLite online backup, with rotation (keep N). It is off by default, since the app otherwise never writes into the music folder. The user can opt in to a destination inside the music folder, or choose any other folder.
+- **User-data export/import:** a portable JSON or CSV file of ratings, favorites, plays and custom fields, keyed by path (with a tag-based match as a fallback), so user data survives a fresh install or moved files.
+
 ## Later
-- **Tag writeback:** write ratings, favorites and other user data back to file tags (opt-in, through the plan, preview and undo flow). Until then everything the user sets lives in the database only.
+- **Tag writeback:** write ratings, favorites and other user data back to file tags (opt-in, through the plan, preview and undo flow). See Library organization levels above. Until then everything the user sets lives in the database only.
 - Plugin and theme API (sandboxed), Subsonic/Navidrome client, remote-control web UI, local sonic-similarity radio, word-synced lyrics, classical-music views, podcasts, internet radio, device sync
 
 ## Non-goals (for now)
