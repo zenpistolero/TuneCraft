@@ -43,7 +43,7 @@ fn main() {
         let t = Instant::now();
         let found: Vec<bool> = sources
             .par_iter()
-            .map(|s| art::album_thumb(cache, s).is_some())
+            .map(|s| art::album_thumb(cache, s, None).is_some())
             .collect();
         println!("{label}: {:.1} s", t.elapsed().as_secs_f64());
         found

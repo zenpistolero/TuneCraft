@@ -103,7 +103,9 @@ One page, many tabs, kept simple. Planned tabs: General, Library, Organization l
 - **Keys:** API keys are stored locally, shown masked, and never leave the machine except in calls to the service they belong to.
 - The goal: many tabs, but every tab short, searchable and safe, so the page stays straightforward.
 
-## Online art sources (planned)
+## Online art sources (built: MusicBrainz and Cover Art Archive)
+- **Done:** MusicBrainz release search plus Cover Art Archive front covers, no key. Off by default (Albums → Online covers). A per-album "Find cover online" picker, and a background "Fetch missing covers" job (one request per second, cancel and resume) that applies confident matches, queues likely ones for review, and never overrides local art. Matches (release id, confidence, status) are stored on the user-data side. A provider trait is in place for the planned sources below. The now-playing bar shows the current album's cover too.
+- **Still to do:** use a MusicBrainz release id from file tags or an acoustic fingerprint instead of a name search; a "check for better art" option; Discogs, Last.fm and fanart.tv providers.
 - **Cover Art Archive** (MusicBrainz) is the default: it needs no key. Respect MusicBrainz's limit of 1 request per second, send a proper User-Agent (app name, version and a contact URL), and look albums up by MusicBrainz release id (from file tags, a fingerprint match, or a search by artist and album).
 - **Cache for display only:** downloaded art lives in the thumbnail cache in the app data folder. It is never bundled or redistributed, and never written into the music folder unless the user chooses the sidecar or embed levels.
 - **Discogs, Last.fm and fanart.tv are opt-in,** each with the user's own key and subject to that service's terms (rate limits, attribution, no bulk re-hosting).

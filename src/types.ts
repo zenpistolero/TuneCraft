@@ -9,6 +9,7 @@ export interface Settings {
   ffmpegSource?: string | null;
   ffmpegCustomPath?: string | null;
   ffmpegDontAsk?: boolean;
+  onlineArt: boolean;
 }
 export interface Track {
   id: number;
@@ -104,6 +105,49 @@ export interface AppInfo {
   audioNotice: string | null;
   watching: boolean;
   hashing: { done: number; total: number } | null;
+}
+/** A release offered as an online cover (MusicBrainz). */
+export interface CoverCandidate {
+  provider: string;
+  id: string;
+  groupId: string | null;
+  title: string;
+  artist: string;
+  year: number | null;
+  trackCount: number | null;
+  country: string | null;
+  providerScore: number | null;
+  confidence: number;
+  titleScore: number;
+  artistScore: number | null;
+}
+export interface ReviewItem {
+  albumArtist: string;
+  album: string;
+  confidence: number;
+  candidate: CoverCandidate | null;
+}
+export interface AlbumCoverInfo {
+  hasLocal: boolean;
+  status: string | null;
+  confidence: number | null;
+  releaseId: string | null;
+}
+export interface CoverJobStatus {
+  running: boolean;
+  phase: "idle" | "preparing" | "fetching" | "done" | "cancelled" | "error";
+  done: number;
+  total: number;
+  applied: number;
+  review: number;
+  none: number;
+  errors: number;
+  current: string | null;
+  message: string | null;
+  totalApplied: number;
+  totalReview: number;
+  totalNone: number;
+  totalRejected: number;
 }
 /** Anything shown as a list of tracks; the backend answers count, page and play for each. */
 export type Source =

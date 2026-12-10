@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { AgentPanel } from "./AgentPanel";
-import { AlbumGrid } from "./AlbumGrid";
+import { AlbumGrid, forgetMissingThumbs } from "./AlbumGrid";
+import { CoverBar, CoverFinder } from "./CoverArt";
 import { SmartEditor } from "./SmartEditor";
 import { TrackTable, clock } from "./TrackTable";
 import { FfmpegPrompt } from "./FfmpegPrompt";
@@ -36,8 +37,31 @@ const ALBUM_SORTS: [string, string][] = [
   ["recent", "Recently added"],
 ];
 
+/** Cover of the album the current track belongs to (local art, or an applied online cover). */
+function NowPlayingArt({ path, tick }: { path: string | null; tick: number }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    setUrl(null);
+    if (!path) return;
+    let alive = true;
+    let made: string | null = null;
+    invoke<ArrayBuffer>("track_thumb", { path })
+      .then((buf) => {
+        if (!alive || buf.byteLength === 0) return;
+        made = URL.createObjectURL(new Blob([buf], { type: "image/jpeg" }));
+        setUrl(made);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [path, tick]);
+  return url ? <img className="nowart" src={url} alt="" draggable={false} /> : null;
+}
+
 function App() {
-  const [settings, setSettings] = useState<Settings>({ audioDevice: null, libraryFolder: null });
+  const [settings, setSettings] = useState<Settings>({ audioDevice: null, libraryFolder: null, onlineArt: false });
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [showAgent, setShowAgent] = useState(false);
   const [searchInput, setSearchInput] = useState("");
@@ -54,6 +78,7 @@ function App() {
   const [renaming, setRenaming] = useState(false);
   const [editingRules, setEditingRules] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [findingCover, setFindingCover] = useState(false);
   const viewKey = useRef("");
   const [showSettings, setShowSettings] = useState(false);
   // A play request that needs FFmpeg while it is off: the dialog offers to enable it, then replays it.
@@ -145,6 +170,11 @@ function App() {
     setRenaming(false);
     setEditingRules(false);
     setConfirmDelete(false);
+    setFindingCover(false);
+  };
+  const coversChanged = () => {
+    forgetMissingThumbs();
+    setReloadTick((t) => t + 1);
   };
 
   const chooseFolder = async () => {
@@ -350,6 +380,12 @@ function App() {
                     ))}
                   </select>
                 </label>
+                <CoverBar
+                  enabled={settings.onlineArt}
+                  onEnabled={(on) => setSettings({ ...settings, onlineArt: on })}
+                  onChanged={coversChanged}
+                  onError={fail}
+                />
               </div>
               <AlbumGrid
                 search={search}
@@ -367,6 +403,7 @@ function App() {
               <h2>{view.album}</h2>
               <span className="meta">{(view.albumArtist || "Unknown Artist") + (view.year ? " · " + view.year : "")}</span>
               <button onClick={() => run("source_play", { source: base, offset: 0 })}>▶ Play album</button>
+              <button onClick={() => setFindingCover(true)}>Find cover online…</button>
             </div>
           )}
 
@@ -423,7 +460,19 @@ function App() {
         </section>
       </div>
 
+      {findingCover && view.kind === "album" && (
+        <CoverFinder
+          albumArtist={view.albumArtist}
+          album={view.album}
+          enabled={settings.onlineArt}
+          onClose={() => setFindingCover(false)}
+          onChanged={coversChanged}
+          onError={fail}
+        />
+      )}
+
       <footer className="player">
+        <NowPlayingArt path={status && status.state !== "stopped" ? status.path : null} tick={reloadTick} />
         <button onClick={() => run("pause")}>Pause</button>
         <button onClick={() => run("resume")}>Resume</button>
         <button onClick={() => run("next")}>Next</button>

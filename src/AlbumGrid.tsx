@@ -53,7 +53,12 @@ function fetchThumb(key: string, albumArtist: string, album: string, alive: () =
   });
 }
 
-function Thumb({ albumArtist, album }: { albumArtist: string; album: string }) {
+/** Forget "no art" results so albums that just got a cover are asked for again. */
+export function forgetMissingThumbs() {
+  for (const [k, v] of cache) if (v === null) cache.delete(k);
+}
+
+function Thumb({ albumArtist, album, tick }: { albumArtist: string; album: string; tick: number }) {
   const key = albumArtist + "\u0001" + album;
   const [url, setUrl] = useState<string | null | undefined>(cache.get(key));
   useEffect(() => {
@@ -67,7 +72,7 @@ function Thumb({ albumArtist, album }: { albumArtist: string; album: string }) {
     return () => {
       alive = false;
     };
-  }, [key, albumArtist, album]);
+  }, [key, albumArtist, album, tick]);
   return url ? <img className="art" src={url} alt="" draggable={false} /> : <div className="art noart">{url === null ? "♪" : ""}</div>;
 }
 
@@ -160,7 +165,7 @@ export function AlbumGrid({
               if (!a) return <div key={c} className="tile" />;
               return (
                 <div key={c} className="tile" onClick={() => onOpen(a)} title={a.album + " — " + (a.albumArtist || "Unknown Artist")}>
-                  <Thumb albumArtist={a.albumArtist} album={a.album} />
+                  <Thumb albumArtist={a.albumArtist} album={a.album} tick={reloadTick} />
                   <div className="t1">{a.album}</div>
                   <div className="t2">
                     {(a.albumArtist || "Unknown Artist") + (a.year ? " · " + a.year : "")}

@@ -39,6 +39,7 @@ Reading your library is always safe. Writing is always explicit.
 | Tags | lofty (read-only for now) |
 | Library database | SQLite via rusqlite (FTS5) |
 | Cover art thumbnails | image (jpeg, png, bmp, gif, webp) |
+| Online covers (off by default) | MusicBrainz and the Cover Art Archive via ureq (HTTP, rustls) and strsim |
 | Moved-file tracking | blake3 hash of the audio data |
 | Folder watching | notify |
 | UI | React + TypeScript + Vite |
@@ -86,6 +87,7 @@ cargo run --release --example gapless -- a.mp3 b.flac   # plays files back to ba
 cargo run --release --example scan -- <music folder> <database file>   # read-only scan, prints a summary
 cargo run --release --example albums -- <database file> <thumbnail folder>   # album count, cover art coverage, thumbnail cache size
 cargo run --release --example watch    # folder-watcher check in a temp folder (add, change, remove, re-add, rename)
+cargo run --release --example coverart_run -- <database copy> <data folder> [limit]   # online cover job on a COPY of the database (needs network, ~2-3 s per album)
 cargo run --release --example hash -- <database file> [--limit N]   # audio-hash pass over a database copy: files/s, MB/s (reads music, never writes it)
 cd ..
 npm run build                  # type-check and bundle the UI

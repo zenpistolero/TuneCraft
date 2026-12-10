@@ -23,6 +23,9 @@ pub struct Settings {
     pub ffmpeg_custom_path: Option<String>,
     /// "Don't ask again": do not offer to enable FFmpeg when a file needs it.
     pub ffmpeg_dont_ask: bool,
+    /// Look up missing album covers online (MusicBrainz and the Cover Art Archive). Off by default:
+    /// nothing is sent anywhere until the user turns it on.
+    pub online_art: bool,
 }
 
 fn file(dir: &Path) -> PathBuf {
@@ -61,6 +64,7 @@ mod tests {
             ffmpeg_source: Some("managed".into()),
             ffmpeg_custom_path: None,
             ffmpeg_dont_ask: true,
+            online_art: true,
         };
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), s);

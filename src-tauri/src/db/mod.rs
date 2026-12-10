@@ -17,11 +17,13 @@ use serde::{Deserialize, Serialize};
 
 mod agent;
 mod albums;
+mod onlineart;
 mod playlists;
 mod relink;
 mod source;
 
 pub use albums::{AlbumRow, ArtSource};
+pub use onlineart::{JobAlbum, OnlineArt};
 pub use playlists::{Op, PlaylistInfo, Rule, SmartRules, export_destination, to_m3u8};
 pub use relink::{PendingHash, Relink, RelinkLogRow};
 pub use source::Source;
@@ -151,6 +153,22 @@ const MIGRATIONS: &[&str] = &[
         from_path TEXT NOT NULL,
         to_path TEXT NOT NULL,
         hash TEXT NOT NULL
+    );",
+    "-- Online cover art (see the coverart module): one record per album, kept on the user-data side so
+    -- it survives rescans and index rebuilds. The images are files in the app data directory.
+    CREATE TABLE online_art (
+        album_artist TEXT NOT NULL COLLATE NOCASE,
+        album TEXT NOT NULL COLLATE NOCASE,
+        provider TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('applied', 'review', 'none', 'rejected')),
+        release_id TEXT,
+        group_id TEXT,
+        confidence REAL,
+        image_file TEXT,
+        candidates TEXT,
+        source TEXT NOT NULL DEFAULT 'auto',
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (album_artist, album)
     );",
 ];
 

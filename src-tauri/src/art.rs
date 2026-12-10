@@ -29,7 +29,14 @@ const WMP_SMALL: &str = "albumartsmall.jpg";
 const TRIES: usize = 3;
 
 /// A thumbnail (JPEG bytes) for an album, given its tracks in play order. Reads the cache first.
-pub fn album_thumb(data_dir: &Path, sources: &[ArtSource]) -> Option<Vec<u8>> {
+///
+/// "online" is the file name of an applied online cover (see [crate::coverart]); it is used only
+/// when the album has no local art, so local art always wins.
+pub fn album_thumb(
+    data_dir: &Path,
+    sources: &[ArtSource],
+    online: Option<&str>,
+) -> Option<Vec<u8>> {
     let cache = data_dir.join("thumbs");
     let px = THUMB_PX.to_string();
 
@@ -87,7 +94,45 @@ pub fn album_thumb(data_dir: &Path, sources: &[ArtSource]) -> Option<Vec<u8>> {
             return Some(jpg);
         }
     }
-    None
+    online.and_then(|file| online_thumb(data_dir, file))
+}
+
+/// A thumbnail of a downloaded online cover ("onlineart/<file>" in the app data directory).
+pub fn online_thumb(data_dir: &Path, file: &str) -> Option<Vec<u8>> {
+    if file.contains(['/', '\\']) || file.contains("..") {
+        return None;
+    }
+    let img = crate::coverart::job::image_dir(data_dir).join(file);
+    let meta = fs::metadata(&img).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis());
+    let cache = data_dir.join("thumbs");
+    let key = cache_key(&[
+        "online",
+        file,
+        &mtime.to_string(),
+        &meta.len().to_string(),
+        &THUMB_PX.to_string(),
+    ]);
+    if let Some(hit) = read_cached(&cache, &key) {
+        return Some(hit);
+    }
+    let jpg = make_thumb(&fs::read(&img).ok()?)?;
+    write_cached(&cache, &key, &jpg);
+    Some(jpg)
+}
+
+/// True when the folder of any of these files has a cover image (see [find_folder_image]).
+pub fn has_folder_art(paths: &[&str]) -> bool {
+    let mut seen = HashSet::new();
+    paths
+        .iter()
+        .filter_map(|p| Path::new(p).parent())
+        .filter(|d| seen.insert(d.to_path_buf()))
+        .any(|d| find_folder_image(d).is_some())
 }
 
 /// The best cover image file in a folder: cover, folder, then front; jpg, jpeg, then png; then
@@ -310,12 +355,12 @@ mod tests {
         fs::write(&track, b"not audio").unwrap();
         fs::write(music.join("cover.png"), png(500, 500)).unwrap();
         let sources = [source(&track, false)];
-        let first = album_thumb(&data, &sources).expect("folder image is used");
+        let first = album_thumb(&data, &sources, None).expect("folder image is used");
         assert_eq!(dims(&first), (256, 256));
         assert_eq!(cache_info(&data).0, 1);
         fs::remove_file(music.join("cover.png")).unwrap();
         assert!(
-            album_thumb(&data, &sources).is_none(),
+            album_thumb(&data, &sources, None).is_none(),
             "no source file, no art"
         );
 
@@ -324,14 +369,14 @@ mod tests {
         let wav = music.join("b.wav");
         wav_with_cover(&wav, &png(300, 200));
         let sources = [source(&wav, true)];
-        let thumb = album_thumb(&data, &sources).expect("embedded art is used");
+        let thumb = album_thumb(&data, &sources, None).expect("embedded art is used");
         assert_eq!(
             dims(&thumb),
             (256, 171),
             "the 300x200 embedded picture, not the square folder image"
         );
         let files_after_first = cache_info(&data).0;
-        assert_eq!(album_thumb(&data, &sources).unwrap(), thumb);
+        assert_eq!(album_thumb(&data, &sources, None).unwrap(), thumb);
         assert_eq!(
             cache_info(&data).0,
             files_after_first,
@@ -340,7 +385,7 @@ mod tests {
 
         // A file that claims art but has none falls back to the folder image.
         let sources = [source(&track, true)];
-        assert!(album_thumb(&data, &sources).is_some());
+        assert!(album_thumb(&data, &sources, None).is_some());
         fs::remove_dir_all(music).ok();
         fs::remove_dir_all(data).ok();
     }
@@ -408,5 +453,51 @@ mod tests {
             let back = image::load_from_memory(&thumb).unwrap();
             assert_eq!(back.width(), THUMB_PX, "{fmt:?}");
         }
+    }
+
+    #[test]
+    fn online_cover_is_used_only_when_there_is_no_local_art() {
+        let data =
+            std::env::temp_dir().join(format!("tunecraft-art-online-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir_all(data.join("onlineart")).unwrap();
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            600,
+            600,
+            image::Rgb([10, 200, 10]),
+        ))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        fs::write(data.join("onlineart").join("mb-x.jpg"), &png).unwrap();
+
+        // No local sources at all: the online cover is shown, as a 256 px thumbnail.
+        let thumb = album_thumb(&data, &[], Some("mb-x.jpg")).expect("online cover");
+        assert_eq!(image::load_from_memory(&thumb).unwrap().width(), THUMB_PX);
+        assert!(album_thumb(&data, &[], None).is_none());
+        assert!(album_thumb(&data, &[], Some("missing.jpg")).is_none());
+        // File names cannot point outside the cache folder.
+        assert!(online_thumb(&data, "../settings.json").is_none());
+
+        // A folder image beats the online cover.
+        let music = data.join("music");
+        fs::create_dir_all(&music).unwrap();
+        image::RgbImage::from_pixel(300, 300, image::Rgb([200, 10, 10]))
+            .save(music.join("cover.png"))
+            .unwrap();
+        let sources = [ArtSource {
+            path: music.join("a.mp3").to_string_lossy().into_owned(),
+            mtime: 1,
+            size: 1,
+            has_art: false,
+        }];
+        assert!(has_folder_art(&[&sources[0].path]));
+        let local = album_thumb(&data, &sources, Some("mb-x.jpg")).unwrap();
+        let px = image::load_from_memory(&local).unwrap().to_rgb8();
+        assert!(
+            px.get_pixel(5, 5)[0] > 150,
+            "red local cover, not the green online one"
+        );
+        fs::remove_dir_all(data).ok();
     }
 }

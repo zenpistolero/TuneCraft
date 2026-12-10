@@ -11,6 +11,7 @@
 //! - [ffmpeg]: optional FFmpeg sidecar decoder for formats symphonia cannot play (never bundled)
 //! - [hash]: audio-content hashes that let play history follow files that are moved or renamed
 //! - [art]: album cover art and the thumbnail cache
+//! - [coverart]: online cover lookups (MusicBrainz, Cover Art Archive), off by default
 //! - [stats]: play and skip counting
 //! - [watch]: folder watching that triggers incremental rescans
 //! - [settings]: small JSON settings in the app data directory
@@ -20,6 +21,7 @@ mod api;
 pub mod art;
 pub mod asf;
 pub mod audio;
+pub mod coverart;
 pub mod db;
 pub mod ffmpeg;
 pub mod hash;
@@ -43,9 +45,9 @@ use settings::Settings;
 use stats::{PlayTracker, Playing, StatEvent};
 
 /// Everything the commands share.
-struct App {
-    data_dir: PathBuf,
-    settings: Mutex<Settings>,
+pub(crate) struct App {
+    pub(crate) data_dir: PathBuf,
+    pub(crate) settings: Mutex<Settings>,
     /// The playback engine, opened on first use so the app starts even without a sound card.
     player: Mutex<Option<Engine>>,
     scanning: AtomicBool,
@@ -154,7 +156,7 @@ impl App {
         Ok(f(slot.as_ref().expect("engine was just created")))
     }
 
-    fn db(&self) -> Result<Db, String> {
+    pub(crate) fn db(&self) -> Result<Db, String> {
         Db::open(&self.data_dir.join("library.db"))
     }
 
@@ -716,13 +718,35 @@ async fn album_thumb(
     album: String,
 ) -> Result<tauri::ipc::Response, String> {
     let data_dir = app.data_dir.clone();
-    let sources = app.db()?.album_art_sources(&album_artist, &album)?;
-    let bytes = tauri::async_runtime::spawn_blocking(move || art::album_thumb(&data_dir, &sources))
-        .await
-        .map_err(|e| e.to_string())?;
+    let db = app.db()?;
+    let sources = db.album_art_sources(&album_artist, &album)?;
+    let online = db.applied_online_art_file(&album_artist, &album)?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        art::album_thumb(&data_dir, &sources, online.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
 }
 
+/// A JPEG thumbnail of the cover of the album that the track at "path" belongs to (empty when
+/// there is none). Local art wins; an applied online cover is used only when there is no local art.
+#[tauri::command]
+async fn track_thumb(app: State<'_, App>, path: String) -> Result<tauri::ipc::Response, String> {
+    let data_dir = app.data_dir.clone();
+    let db = app.db()?;
+    let Some((album_artist, album)) = db.album_of_path(&path)? else {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    };
+    let sources = db.album_art_sources(&album_artist, &album)?;
+    let online = db.applied_online_art_file(&album_artist, &album)?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        art::album_thumb(&data_dir, &sources, online.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
+}
 #[derive(Serialize)]
 struct CacheInfo {
     files: u64,
@@ -876,6 +900,7 @@ pub fn run() {
                     ffmpeg::setup::apply(&s, &app.data_dir);
                 }
             }
+            app.manage(coverart::CoverState::new());
             let handle = app.handle().clone();
             api_apply(&handle);
             restart_watcher(&handle);
@@ -918,6 +943,7 @@ pub fn run() {
             album_count,
             albums,
             album_thumb,
+            track_thumb,
             art_cache_info,
             playlists,
             playlist_create,
@@ -932,6 +958,18 @@ pub fn run() {
             set_rating,
             set_favorite,
             set_custom,
+            coverart::set_online_art,
+            coverart::cover_album_info,
+            coverart::cover_search,
+            coverart::cover_preview,
+            coverart::cover_apply,
+            coverart::cover_accept,
+            coverart::cover_reject,
+            coverart::cover_review_list,
+            coverart::cover_review_image,
+            coverart::cover_job_status,
+            coverart::cover_job_start,
+            coverart::cover_job_cancel,
             pause,
             resume,
             next,
