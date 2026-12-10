@@ -4455,6 +4455,7 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "cpal",
+ "getrandom 0.3.4",
  "image",
  "lofty",
  "notify",

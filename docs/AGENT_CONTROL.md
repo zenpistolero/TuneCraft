@@ -1,0 +1,139 @@
+# Agent control
+
+TuneCraft can be driven by scripts, a terminal and AI agents. There is one local API inside the app, and two thin layers on top of it:
+
+```
+AI agent (Claude Desktop, Cursor, ...)  --MCP over stdio-->  tunecraft mcp  --+
+terminal / scripts                      ------------------>  tunecraft ...  --+--HTTP+JSON-->  TuneCraft app (127.0.0.1)
+anything that speaks HTTP               ------------------------------------+
+```
+
+Everything goes through the same code the UI uses (library, playback, playlists), so an agent can never do something the app cannot.
+
+## Turning it on
+
+Off by default. In the app, click **Agent control** in the toolbar and tick **Allow local control**. That:
+
+- starts an HTTP server on `127.0.0.1` (loopback only, never the network), default port **7766** (changeable),
+- creates a random 256-bit **bearer token** the first time, and
+- writes the port and token to `api.json` in the app data folder (`%APPDATA%\com.tunecraft.app` on Windows, `~/Library/Application Support/com.tunecraft.app` on macOS, `~/.local/share/com.tunecraft.app` on Linux). On macOS and Linux the file is mode 0600; on Windows the folder belongs to your user profile.
+
+"New token" in the same panel makes a new token; the old one stops working at once. The choice survives restarts.
+
+### Security model
+
+- Only 127.0.0.1 is bound. Other computers cannot connect.
+- Every request needs `Authorization: Bearer <token>` (compared in constant time). No token or a wrong one gets 401.
+- Requests carrying an `Origin` header (web pages) or a non-loopback `Host` header are refused, which blocks drive-by web pages and DNS rebinding.
+- Any program running as you can read `api.json`, so treat the token like a local password. Do not leave the API on if you do not use it.
+- Music files are never modified. Ratings, favorites and custom fields go to TuneCraft's database only.
+- Playing on an HDMI / display output is refused unless a request says `"force": true` (see below).
+
+## The tunecraft command
+
+Build it with `cd cli && cargo build --release` (the program is `cli/target/release/tunecraft`). It finds the app through `api.json`; set `TUNECRAFT_DATA_DIR` (or `--data-dir`) to point at another data folder, or `TUNECRAFT_PORT` + `TUNECRAFT_TOKEN` to skip the file.
+
+```
+tunecraft status                          what is playing
+tunecraft play "dark side"                play a search (no arguments: resume)
+tunecraft play --album "Kind of Blue" --artist "Miles Davis"
+tunecraft play --playlist "Road trip"     a playlist by name or id
+tunecraft pause | resume | toggle | stop | next | previous
+tunecraft seek 1:30 | +10 | -10 | 90
+tunecraft volume 40
+tunecraft queue | queue add jazz --limit 5 | queue clear
+tunecraft search miles davis --sort genre,-year --limit 10 [--albums]
+tunecraft info current                    all fields of the playing track (or a track id)
+tunecraft rate current 4.5                0 to 5 in half steps; "none" clears
+tunecraft fav current [--off]
+tunecraft custom current 1 "mood: calm"   custom fields 1 to 4
+tunecraft playlist list | show <id|name> | create <name> [--query text] | add <id|name> <search>
+tunecraft playlist create "Best of" --smart @rules.json
+tunecraft playlist rules <id|name> @rules.json | rename | delete
+tunecraft devices | devices select "Speakers (Realtek)" [--force]
+tunecraft events                          prints playback changes as JSON lines
+tunecraft mcp                             the MCP server (below)
+```
+
+Add `--json` to any command for the app's raw JSON reply (best for agents with a shell). JSON arguments can be text, `@file.json`, or `-` for stdin; on Windows PowerShell a file is easiest because it mangles quotes.
+
+Exit codes: 0 ok, 1 the app refused or failed, 2 the app cannot be found (not running, or Agent control is off).
+
+## MCP server (for AI agents)
+
+`tunecraft mcp` speaks the Model Context Protocol (MCP) over standard input/output: newline-delimited JSON-RPC 2.0 with `initialize`, `ping`, `tools/list` and `tools/call`. It is written by hand (no SDK), so it adds no dependencies. TuneCraft must be running with Agent control on.
+
+**Claude Desktop** (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "tunecraft": { "command": "C:\\path\\to\\tunecraft.exe", "args": ["mcp"] }
+  }
+}
+```
+
+**Cursor** (`~/.cursor/mcp.json` or the project's `.cursor/mcp.json`): the same `mcpServers` block. For another data folder add `"env": { "TUNECRAFT_DATA_DIR": "..." }`.
+
+Tools (26): `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `get_queue`, `queue_add`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_output_devices`, `select_output_device`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
+
+## HTTP API
+
+Base `http://127.0.0.1:<port>/v1`, JSON in and out, `Authorization: Bearer <token>`. Errors are `{"error": "..."}` with status 400 (bad request), 401, 403, 404, 409 (nothing playing) or 503 (no audio output).
+
+| Method and path | Body / query | Does |
+|---|---|---|
+| GET `/status` | | state, position, volume, current `track` (with rating, counts), `device`, queue size |
+| GET `/events` | | server-sent events: `event: status` on track/state/volume/queue changes, a comment ping every 15 s |
+| POST `/play` | a track selector (below), `force` | replace the queue and play; empty body resumes |
+| POST `/pause` `/resume` `/stop` `/next` `/previous` | | transport (these never open the sound card when idle) |
+| POST `/seek` | `{"secs":90}` or `{"delta":-10}` | |
+| POST `/volume` | `{"volume":0.4}` (0 to 1) | |
+| GET `/queue` | `offset`, `limit` | queue from the current track |
+| POST `/queue` | a track selector | append (starts playing if idle) |
+| DELETE `/queue` | | drop everything after the current track |
+| GET `/search` | `q`, `sort` (`genre,artist,-year`), `limit` (max 200), `offset` | full-text search: `{total, tracks}` |
+| GET `/albums` | `q`, `sort` (artist, album, year, recent), `limit`, `offset` | |
+| GET `/tracks/{id\|current}` | | one track |
+| POST `/tracks/{id\|current}/rating` | `{"stars":4.5}` or `null` | 0 to 5, half steps |
+| POST `/tracks/{id\|current}/favorite` | `{"favorite":true}` | |
+| POST `/tracks/{id\|current}/custom/{1-4}` | `{"value":"text"}` or `null` | |
+| GET `/playlists`, GET `/playlists/{id}` | | |
+| POST `/playlists` | `{"name", "rules"?, <selector>?}` | smart if `rules` is given; otherwise a manual playlist, filled from the selector if present |
+| PATCH `/playlists/{id}` | `{"name"?, "rules"?}` | |
+| DELETE `/playlists/{id}` | | |
+| GET `/playlists/{id}/tracks` | `limit`, `offset` | |
+| POST `/playlists/{id}/tracks` | a track selector | add to a manual playlist |
+| DELETE `/playlists/{id}/tracks` | `{"positions":[0,3]}` | |
+| GET `/devices` | | outputs, with `isHdmi`, the saved `selected` and the `active` one |
+| POST `/devices/select` | `{"name":"Speakers","force":false}` (`null` = system default) | refuses HDMI-like outputs unless `force` |
+
+PUT is accepted wherever POST sets a value.
+
+**Track selector** (play, queue, playlist add): one of `id`, `ids`, `path` / `paths` (must be in the library), `query` (a search; optional `sort`, `offset`), `album` (`{"albumArtist","album"}`), `playlist` (id) or `source` (the UI's source object); optional `limit`.
+
+**Smart playlist rules**:
+
+```json
+{ "matchAny": false,
+  "rules": [ {"field": "rating", "op": "ge", "value": 80}, {"field": "favorite", "op": "is", "value": true} ],
+  "sorts": [ {"key": "rating", "desc": true} ],
+  "limit": 50 }
+```
+
+Rating is 0-100 (20 per star) inside rules. Text fields: title, artist, album_artist, album, genre, composer, comment, grouping, codec, path, custom1-4. Numbers: year, track_no, disc_no, bpm, bitrate, sample_rate, bit_depth, channels, size, duration (seconds), rating, play_count, skip_count. Yes/no: favorite. Dates: last_played, date_added, mtime. Ops: is, is_not, contains, not_contains, starts_with, ends_with, is_empty, not_empty, eq, ne, gt, ge, lt, le, in_last_days, not_in_last_days, before, after.
+
+## Not done yet
+
+- **OS media controls** (media keys, lock-screen and "now playing" panels: SMTC on Windows, MPRIS on Linux, Now Playing on macOS) are still on the roadmap.
+- No library scan, tag editing or file-organization endpoints yet; those need the preview and undo rules first.
+- "Play next" (insert after the current track) is not available; queue add appends.
+- The event stream is one-way and has no authentication beyond the same bearer token.
+- Playback endpoints open the sound card on first use, like the UI.
+- Stopping the API while someone is connected to `/events` closes that stream within a second.
+
+## For developers
+
+- Code: `src-tauri/src/api/` (`routes.rs` endpoints, `server.rs` sockets + auth + tests), `cli/` (`client.rs`, `tools.rs` the MCP tool table, `mcp.rs`, `main.rs`).
+- Tests run in-process and against a real loopback socket with a temporary database; none of them open a sound card.
+- `TUNECRAFT_DATA_DIR` makes the app use another data folder (handy for tests and portable setups).

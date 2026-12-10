@@ -1,0 +1,23 @@
+[package]
+name = "tunecraft-cli"
+version = "0.0.1"
+description = "Command-line tool and MCP (Model Context Protocol) server for the TuneCraft music player."
+authors = ["Chris Patterson"]
+license = "MIT"
+repository = "https://github.com/zenpistolero/TuneCraft"
+edition = "2024"
+
+[[bin]]
+name = "tunecraft"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+serde_json = "1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

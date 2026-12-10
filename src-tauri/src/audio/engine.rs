@@ -60,6 +60,8 @@ struct Ring {
     started_logged: bool,
     history: Vec<Transition>,
     queue_len: usize,
+    /// The queue as file paths (for listing it); same order as the pipeline's.
+    queue: Vec<String>,
     error: Option<String>,
 }
 
@@ -92,6 +94,8 @@ impl Shared {
 
 enum Cmd {
     Play(Vec<PathBuf>, f64),
+    Enqueue(Vec<PathBuf>),
+    ClearUpcoming,
     Next,
     Stop,
     Seek(f64),
@@ -167,6 +171,21 @@ impl Engine {
     pub fn play(&self, paths: Vec<PathBuf>, start_secs: f64) {
         self.shared.paused.store(false, Ordering::Relaxed);
         self.send(Cmd::Play(paths, start_secs));
+    }
+
+    /// Adds files to the end of the queue (playback starts if it was idle).
+    pub fn enqueue(&self, paths: Vec<PathBuf>) {
+        self.send(Cmd::Enqueue(paths));
+    }
+
+    /// Removes every queued track after the current one.
+    pub fn clear_upcoming(&self) {
+        self.send(Cmd::ClearUpcoming);
+    }
+
+    /// The queue as file paths, including tracks already played.
+    pub fn queue(&self) -> Vec<String> {
+        self.shared.lock().queue.clone()
     }
 
     pub fn pause(&self) {
@@ -283,10 +302,26 @@ fn worker_main(
                         ring.underrun_frames = 0;
                         ring.error = None;
                         ring.queue_len = paths.len();
+                        ring.queue = paths.iter().map(|p| p.display().to_string()).collect();
                         ring.playing = true;
                         ring.exhausted = false;
                         pipeline.set_queue(paths, start);
                         active = true;
+                    }
+                    Cmd::Enqueue(paths) => {
+                        ring.queue
+                            .extend(paths.iter().map(|p| p.display().to_string()));
+                        pipeline.append(paths);
+                        ring.queue_len = pipeline.queue_len();
+                        if ring.playing {
+                            ring.exhausted = false;
+                            active = true;
+                        }
+                    }
+                    Cmd::ClearUpcoming => {
+                        pipeline.clear_upcoming();
+                        ring.queue_len = pipeline.queue_len();
+                        ring.queue.truncate(pipeline.queue_len());
                     }
                     Cmd::Next => {
                         pipeline.skip();
@@ -297,13 +332,24 @@ fn worker_main(
                     }
                     Cmd::Seek(secs) => match pipeline.seek(secs) {
                         Ok(()) => {
+                            // The flush drops the marks; keep the current track known.
+                            let current = ring.marks.front().cloned();
                             ring.flush();
                             pipeline.reset_counter();
+                            if let Some(m) = current {
+                                ring.marks.push_back(Mark {
+                                    at_frame: 0,
+                                    start_secs: secs,
+                                    ..m
+                                });
+                            }
                         }
                         Err(e) => ring.error = Some(e),
                     },
                     Cmd::Stop => {
                         pipeline.clear();
+                        ring.queue.clear();
+                        ring.queue_len = 0;
                         ring.flush();
                         ring.playing = false;
                         active = false;

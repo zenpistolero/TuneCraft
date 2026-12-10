@@ -48,11 +48,11 @@ Goes on top of the Phase 3 organizer, renamer, duplicate finder and MusicBrainz 
 - **Safety, same as every write:** each AI suggestion becomes a plan with a before/after preview, batch review, a backup or journal, and an undo log. Nothing is written silently, and nothing is applied without confirmation.
 - **Privacy:** only metadata (tags, file names, fingerprints) is sent to a model, never audio files, unless the user opts in. Free-model request limits and failures are handled with retries and fallbacks.
 
-## Agent control (planned)
-One local API core (localhost HTTP/WebSocket) that owns playback and library actions, with thin layers on top:
-- **MCP server (built in):** tools such as play, pause, next, queue, search, rate, favorite, set custom field, create playlist.
-- **`tunecraft` CLI:** talks to the running app through the same API.
-- **OS media controls:** SMTC (System Media Transport Controls) on Windows, MPRIS (Media Player Remote Interfacing Specification) on Linux, Now Playing on macOS.
+## Agent control (built, except OS media controls)
+One local API core (localhost HTTP + server-sent events, off by default, bearer token) that owns playback and library actions, with thin layers on top. See [docs/AGENT_CONTROL.md](docs/AGENT_CONTROL.md).
+- **MCP server:** done. `tunecraft mcp` exposes 26 tools (play, pause, next, queue, search, rate, favorite, custom fields, playlists, devices).
+- **`tunecraft` CLI:** done. Talks to the running app through the same API; `--json` for agents.
+- **OS media controls (still planned):** SMTC (System Media Transport Controls) on Windows, MPRIS (Media Player Remote Interfacing Specification) on Linux, Now Playing on macOS.
 - The bring-your-own-key AI playlists and library assistant call the same actions, so they get the same preview and undo rules.
 - **Skins and alternate layouts are planned,** so playback and library logic stay in Rust behind this API and never depend on the UI.
 

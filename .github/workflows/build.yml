@@ -35,7 +35,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            cli
 
       - run: npm ci
 
@@ -52,6 +54,18 @@ jobs:
 
       - name: Rust tests
         working-directory: src-tauri
+        run: cargo test
+
+      - name: CLI format
+        working-directory: cli
+        run: cargo fmt --check
+
+      - name: CLI lint
+        working-directory: cli
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: CLI tests
+        working-directory: cli
         run: cargo test
 
       - name: Build app (debug, no installer)

@@ -93,7 +93,11 @@ npm run build                  # type-check and bundle the UI
 
 ## Project layout
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). In short: `src-tauri/` is the Rust core, `src/` is the UI, `docs/` holds plans and research.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). In short: `src-tauri/` is the Rust core, `src/` is the UI, `cli/` is the `tunecraft` command-line tool and MCP server, `docs/` holds plans and research.
+
+## Control it from scripts and AI agents
+
+Turn on **Agent control** in the toolbar and TuneCraft listens on 127.0.0.1 (off by default, bearer token). The `tunecraft` command (`cd cli && cargo build --release`) and its MCP server (`tunecraft mcp`) use that API: `tunecraft play "dark side"`, `tunecraft rate current 4.5`. See [docs/AGENT_CONTROL.md](docs/AGENT_CONTROL.md).
 
 ## Contributing
 

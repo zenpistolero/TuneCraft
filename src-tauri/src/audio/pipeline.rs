@@ -67,6 +67,22 @@ impl Pipeline {
         self.first_start_secs = start_secs;
     }
 
+    /// Adds files to the end of the queue.
+    pub fn append(&mut self, paths: Vec<PathBuf>) {
+        self.paths.extend(paths);
+    }
+
+    /// Drops every track after the one that is playing, keeping that one.
+    pub fn clear_upcoming(&mut self) {
+        let keep = match &self.current {
+            Some(c) => c.index + 1,
+            None => self.next_idx.min(self.paths.len()),
+        };
+        self.paths.truncate(keep);
+        self.next_idx = self.next_idx.min(keep);
+        self.next = None;
+    }
+
     /// Empties the queue and stops producing audio.
     pub fn clear(&mut self) {
         self.paths.clear();

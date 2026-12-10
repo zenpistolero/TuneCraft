@@ -1,0 +1,507 @@
+//! The agent tools: one table used by the MCP server. Each tool maps to one API call.
+
+use serde_json::{Map, Value, json};
+
+use crate::client::{Api, enc};
+
+const SELECTOR: &str = "Which tracks: give ONE of query (library search text), id, ids, path, paths, album (an object {albumArtist, album} from search_albums), playlist (a playlist id), or source (advanced). Optional: sort (for query: comma list, '-' for descending, e.g. 'genre,artist,-year'), limit, offset.";
+
+const RULES: &str = "Smart playlist rules: {\"matchAny\": false, \"rules\": [{\"field\": ..., \"op\": ..., \"value\": ...}], \"sorts\": [{\"key\": \"rating\", \"desc\": true}], \"limit\": 50}. Text fields: title, artist, album_artist, album, genre, composer, comment, grouping, codec, path, custom1-custom4. Number fields: year, track_no, disc_no, bpm, bitrate, sample_rate, bit_depth, channels, size, duration (seconds), rating (0-100, 20 per star), play_count, skip_count. Yes/no field: favorite. Date fields: last_played, date_added, mtime. Ops: is, is_not, contains, not_contains, starts_with, ends_with, is_empty, not_empty, eq, ne, gt, ge, lt, le, in_last_days, not_in_last_days, before, after.";
+
+fn obj(props: Value, required: &[&str]) -> Value {
+    json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
+}
+
+fn selector_props() -> Value {
+    json!({
+        "query": {"type": "string", "description": "Library search text (words match title, artist, album, genre and more; each word is a prefix match)"},
+        "id": {"type": "integer"},
+        "ids": {"type": "array", "items": {"type": "integer"}},
+        "path": {"type": "string"},
+        "paths": {"type": "array", "items": {"type": "string"}},
+        "album": {"type": "object", "properties": {"albumArtist": {"type": "string"}, "album": {"type": "string"}}, "required": ["albumArtist", "album"]},
+        "playlist": {"type": "integer", "description": "Playlist id"},
+        "sort": {"type": "string", "description": "With query: 'genre,artist,-year'"},
+        "limit": {"type": "integer"},
+        "offset": {"type": "integer"},
+    })
+}
+
+fn tool(name: &str, description: &str, schema: Value) -> Value {
+    json!({ "name": name, "description": description, "inputSchema": schema })
+}
+
+/// The tools/list answer.
+pub fn definitions() -> Vec<Value> {
+    let track = json!({"type": ["string", "integer"], "description": "A track id, or \"current\" for the playing track"});
+    let sel = |extra: &str| format!("{SELECTOR}{extra}");
+    let mut with_force = selector_props();
+    with_force["force"] = json!({"type": "boolean", "description": "Allow an HDMI/display output (normally refused)"});
+    vec![
+        tool(
+            "get_status",
+            "What is playing now: state, position, volume, the current track with its rating and play counts, the output device, and the queue size.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "play",
+            &sel(
+                " With no arguments it resumes paused playback. Otherwise it replaces the queue with the matching tracks and starts the first.",
+            ),
+            obj(with_force, &[]),
+        ),
+        tool("pause", "Pause playback.", obj(json!({}), &[])),
+        tool("resume", "Resume paused playback.", obj(json!({}), &[])),
+        tool(
+            "stop",
+            "Stop playback and empty the queue.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "next",
+            "Skip to the next track in the queue.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "previous",
+            "Go to the start of the current track, or to the previous track if it just started.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "seek",
+            "Move within the current track. Give secs (absolute) or delta (relative, can be negative).",
+            obj(
+                json!({"secs": {"type": "number"}, "delta": {"type": "number"}}),
+                &[],
+            ),
+        ),
+        tool(
+            "set_volume",
+            "Set the volume from 0.0 (silent) to 1.0 (full).",
+            obj(
+                json!({"volume": {"type": "number", "minimum": 0, "maximum": 1}}),
+                &["volume"],
+            ),
+        ),
+        tool(
+            "get_queue",
+            "List the play queue starting at the current track.",
+            obj(
+                json!({"offset": {"type": "integer"}, "limit": {"type": "integer"}}),
+                &[],
+            ),
+        ),
+        tool(
+            "queue_add",
+            &sel(" Adds the tracks to the end of the queue (starts playing if idle)."),
+            obj(selector_props(), &[]),
+        ),
+        tool(
+            "queue_clear",
+            "Remove every queued track after the current one.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "search_tracks",
+            "Search the library. Returns total and a page of tracks (id, title, artist, album, year, genre, stars, favorite, playCount...).",
+            obj(
+                json!({
+            "query": {"type": "string", "description": "Search text; empty lists everything"},
+            "sort": {"type": "string", "description": "Comma list of columns, '-' prefix for descending, e.g. 'genre,artist,-year'. Columns: title, artist, album, album_artist, genre, year, rating, play_count, last_played, date_added, bpm, duration..."},
+            "limit": {"type": "integer", "description": "Default 25, max 200"}, "offset": {"type": "integer"},
+            "full": {"type": "boolean", "description": "Return every field of each track"}}),
+                &[],
+            ),
+        ),
+        tool(
+            "search_albums",
+            "Search albums. Returns albumArtist and album names to use with play, queue_add and playlists.",
+            obj(
+                json!({
+            "query": {"type": "string"}, "sort": {"type": "string", "description": "artist (default), album, year or recent"}, "limit": {"type": "integer"}, "offset": {"type": "integer"}}),
+                &[],
+            ),
+        ),
+        tool(
+            "get_track",
+            "One track with all its fields.",
+            obj(json!({"track": track}), &["track"]),
+        ),
+        tool(
+            "set_rating",
+            "Set a track's star rating (0 to 5 in half steps), or null to clear. Stored in TuneCraft's database; music files are never changed.",
+            obj(
+                json!({"track": track, "stars": {"type": ["number", "null"], "minimum": 0, "maximum": 5}}),
+                &["track", "stars"],
+            ),
+        ),
+        tool(
+            "set_favorite",
+            "Mark or unmark a track as a favorite.",
+            obj(
+                json!({"track": track, "favorite": {"type": "boolean"}}),
+                &["track", "favorite"],
+            ),
+        ),
+        tool(
+            "set_custom_field",
+            "Set one of the four free-form custom fields (custom1 to custom4) on a track; null clears it.",
+            obj(
+                json!({"track": track, "slot": {"type": "integer", "minimum": 1, "maximum": 4}, "value": {"type": ["string", "null"]}}),
+                &["track", "slot", "value"],
+            ),
+        ),
+        tool(
+            "list_playlists",
+            "List playlists (manual and smart) with track counts and smart rules.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "get_playlist_tracks",
+            "The tracks of a playlist, in order.",
+            obj(
+                json!({"id": {"type": "integer"}, "limit": {"type": "integer"}, "offset": {"type": "integer"}}),
+                &["id"],
+            ),
+        ),
+        tool(
+            "create_playlist",
+            &format!(
+                "Create a playlist. With rules it is a smart playlist that updates itself. Without rules it is a manual playlist, optionally filled from a track selector (query, ids, album, ...). {RULES}"
+            ),
+            obj(
+                {
+                    let mut p = selector_props();
+                    p["name"] = json!({"type": "string"});
+                    p["rules"] = json!({"type": "object", "description": "Smart playlist rules"});
+                    p
+                },
+                &["name"],
+            ),
+        ),
+        tool(
+            "update_playlist",
+            &format!("Rename a playlist and/or replace a smart playlist's rules. {RULES}"),
+            obj(
+                json!({"id": {"type": "integer"}, "name": {"type": "string"}, "rules": {"type": "object"}}),
+                &["id"],
+            ),
+        ),
+        tool(
+            "add_to_playlist",
+            &sel(" Adds the tracks to a manual playlist."),
+            obj(
+                {
+                    let mut p = selector_props();
+                    p["id"] = json!({"type": "integer", "description": "Playlist id (the 'id' key here is the playlist)"});
+                    p.as_object_mut().map(|o| o.remove("playlist"));
+                    p
+                },
+                &["id"],
+            ),
+        ),
+        tool(
+            "delete_playlist",
+            "Delete a playlist (the tracks stay in the library).",
+            obj(json!({"id": {"type": "integer"}}), &["id"]),
+        ),
+        tool(
+            "list_output_devices",
+            "List audio outputs, which one is selected and which one is playing. HDMI/display outputs are flagged.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "select_output_device",
+            "Choose the audio output by exact name (null = system default). HDMI/display outputs are refused unless force is true. Playback stops.",
+            obj(
+                json!({"name": {"type": ["string", "null"]}, "force": {"type": "boolean"}}),
+                &["name"],
+            ),
+        ),
+    ]
+}
+
+fn s(args: &Value, k: &str) -> Option<String> {
+    args.get(k).and_then(Value::as_str).map(str::to_string)
+}
+
+fn need_i64(args: &Value, k: &str) -> Result<i64, String> {
+    args.get(k)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| format!("{k} is required (a number)"))
+}
+
+fn track_arg(args: &Value) -> Result<String, String> {
+    match args.get("track") {
+        Some(Value::String(t)) => Ok(enc(t)),
+        Some(Value::Number(n)) => Ok(n.to_string()),
+        _ => Err("track is required: a track id or \"current\"".into()),
+    }
+}
+
+fn query(pairs: &[(&str, Option<String>)]) -> String {
+    let parts: Vec<String> = pairs
+        .iter()
+        .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k}={}", enc(v))))
+        .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parts.join("&"))
+    }
+}
+
+fn num_s(args: &Value, k: &str) -> Option<String> {
+    args.get(k).and_then(Value::as_i64).map(|n| n.to_string())
+}
+
+/// A request to send: method, path and body.
+pub type Plan = (&'static str, String, Option<Value>);
+
+/// What API call a tool makes.
+pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
+    let body = || Some(args.clone());
+    Ok(match name {
+        "get_status" => ("GET", "/v1/status".into(), None),
+        "play" => ("POST", "/v1/play".into(), body()),
+        "pause" | "resume" | "stop" | "next" | "previous" => ("POST", format!("/v1/{name}"), None),
+        "seek" => ("POST", "/v1/seek".into(), body()),
+        "set_volume" => ("POST", "/v1/volume".into(), body()),
+        "get_queue" => (
+            "GET",
+            format!(
+                "/v1/queue{}",
+                query(&[
+                    ("offset", num_s(args, "offset")),
+                    ("limit", num_s(args, "limit"))
+                ])
+            ),
+            None,
+        ),
+        "queue_add" => ("POST", "/v1/queue".into(), body()),
+        "queue_clear" => ("DELETE", "/v1/queue".into(), None),
+        "search_tracks" => (
+            "GET",
+            format!(
+                "/v1/search{}",
+                query(&[
+                    ("q", s(args, "query")),
+                    ("sort", s(args, "sort")),
+                    ("limit", num_s(args, "limit")),
+                    ("offset", num_s(args, "offset"))
+                ])
+            ),
+            None,
+        ),
+        "search_albums" => (
+            "GET",
+            format!(
+                "/v1/albums{}",
+                query(&[
+                    ("q", s(args, "query")),
+                    ("sort", s(args, "sort")),
+                    ("limit", num_s(args, "limit")),
+                    ("offset", num_s(args, "offset"))
+                ])
+            ),
+            None,
+        ),
+        "get_track" => ("GET", format!("/v1/tracks/{}", track_arg(args)?), None),
+        "set_rating" => {
+            let stars = args
+                .get("stars")
+                .cloned()
+                .ok_or("stars is required (0-5, or null)")?;
+            (
+                "POST",
+                format!("/v1/tracks/{}/rating", track_arg(args)?),
+                Some(json!({ "stars": stars })),
+            )
+        }
+        "set_favorite" => (
+            "POST",
+            format!("/v1/tracks/{}/favorite", track_arg(args)?),
+            Some(
+                json!({ "favorite": args.get("favorite").and_then(Value::as_bool).unwrap_or(true) }),
+            ),
+        ),
+        "set_custom_field" => {
+            let slot = need_i64(args, "slot")?;
+            let value = args
+                .get("value")
+                .cloned()
+                .ok_or("value is required (text, or null)")?;
+            (
+                "POST",
+                format!("/v1/tracks/{}/custom/{slot}", track_arg(args)?),
+                Some(json!({ "value": value })),
+            )
+        }
+        "list_playlists" => ("GET", "/v1/playlists".into(), None),
+        "get_playlist_tracks" => (
+            "GET",
+            format!(
+                "/v1/playlists/{}/tracks{}",
+                need_i64(args, "id")?,
+                query(&[
+                    ("offset", num_s(args, "offset")),
+                    ("limit", num_s(args, "limit"))
+                ])
+            ),
+            None,
+        ),
+        "create_playlist" => ("POST", "/v1/playlists".into(), body()),
+        "update_playlist" => {
+            let id = need_i64(args, "id")?;
+            let mut b = Map::new();
+            for k in ["name", "rules"] {
+                if let Some(v) = args.get(k) {
+                    b.insert(k.into(), v.clone());
+                }
+            }
+            (
+                "PATCH",
+                format!("/v1/playlists/{id}"),
+                Some(Value::Object(b)),
+            )
+        }
+        "add_to_playlist" => {
+            let id = need_i64(args, "id")?;
+            let mut b = args.as_object().cloned().unwrap_or_default();
+            b.remove("id");
+            (
+                "POST",
+                format!("/v1/playlists/{id}/tracks"),
+                Some(Value::Object(b)),
+            )
+        }
+        "delete_playlist" => (
+            "DELETE",
+            format!("/v1/playlists/{}", need_i64(args, "id")?),
+            None,
+        ),
+        "list_output_devices" => ("GET", "/v1/devices".into(), None),
+        "select_output_device" => ("POST", "/v1/devices/select".into(), body()),
+        other => return Err(format!("unknown tool: {other}")),
+    })
+}
+
+/// Cuts a full track record down to the fields an agent needs.
+fn slim(v: &Value) -> Value {
+    match v {
+        Value::Array(a) => Value::Array(a.iter().map(slim).collect()),
+        Value::Object(o) if o.contains_key("path") && o.contains_key("durationMs") => {
+            let mut out = Map::new();
+            for k in [
+                "id",
+                "title",
+                "artist",
+                "album",
+                "albumArtist",
+                "year",
+                "genre",
+                "trackNo",
+                "bpm",
+                "favorite",
+                "playCount",
+                "skipCount",
+                "lastPlayed",
+                "custom1",
+                "custom2",
+                "custom3",
+                "custom4",
+                "position",
+            ] {
+                if let Some(x) = o.get(k).filter(|x| !x.is_null()) {
+                    out.insert(k.into(), x.clone());
+                }
+            }
+            if let Some(ms) = o.get("durationMs").and_then(Value::as_i64) {
+                out.insert("seconds".into(), json!(ms / 1000));
+            }
+            if let Some(r) = o.get("rating").and_then(Value::as_i64) {
+                out.insert("stars".into(), json!(r as f64 / 20.0));
+            }
+            out.insert("path".into(), o["path"].clone());
+            Value::Object(out)
+        }
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), slim(x))).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Runs a tool. Ok is the JSON to show the agent; Err is an error message (the tool failed).
+pub fn call(api: &dyn Api, name: &str, args: &Value) -> Result<Value, String> {
+    let args = if args.is_null() {
+        json!({})
+    } else {
+        args.clone()
+    };
+    let (method, path, body) = plan(name, &args)?;
+    let (status, value) = api.call(method, &path, body.as_ref())?;
+    if status >= 400 {
+        return Err(value["error"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("HTTP {status}")));
+    }
+    let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
+    Ok(if full { value } else { slim(&value) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_has_a_schema_and_a_plan() {
+        let defs = definitions();
+        assert!(defs.len() >= 25);
+        for d in &defs {
+            let name = d["name"].as_str().unwrap();
+            assert_eq!(d["inputSchema"]["type"], "object", "{name}");
+            assert!(!d["description"].as_str().unwrap().is_empty());
+            let mut args = json!({"id": 1, "track": "current", "stars": 3, "slot": 1, "value": "x", "favorite": true});
+            args["name"] = json!("n");
+            assert!(plan(name, &args).is_ok(), "{name} has no plan");
+        }
+        assert!(plan("nope", &json!({})).is_err());
+    }
+
+    #[test]
+    fn plans_map_to_the_api() {
+        let (m, p, _) = plan(
+            "search_tracks",
+            &json!({"query": "dark side", "sort": "-year", "limit": 5}),
+        )
+        .unwrap();
+        assert_eq!(
+            (m, p.as_str()),
+            ("GET", "/v1/search?q=dark%20side&sort=-year&limit=5")
+        );
+        let (m, p, b) = plan("set_rating", &json!({"track": "current", "stars": 4.5})).unwrap();
+        assert_eq!(
+            (m, p.as_str(), b),
+            (
+                "POST",
+                "/v1/tracks/current/rating",
+                Some(json!({"stars": 4.5}))
+            )
+        );
+        let (_, p, b) = plan("add_to_playlist", &json!({"id": 3, "query": "x"})).unwrap();
+        assert_eq!(
+            (p.as_str(), b),
+            ("/v1/playlists/3/tracks", Some(json!({"query": "x"})))
+        );
+        assert!(plan("set_rating", &json!({"stars": 3})).is_err());
+    }
+
+    #[test]
+    fn slims_track_records() {
+        let t = json!({"id": 1, "path": "/m/a.mp3", "title": "A", "artist": null, "durationMs": 61000, "rating": 90, "size": 5, "custom1": null});
+        let s = slim(&json!({"tracks": [t]}));
+        assert_eq!(s["tracks"][0]["stars"], 4.5);
+        assert_eq!(s["tracks"][0]["seconds"], 61);
+        assert!(s["tracks"][0].get("size").is_none() && s["tracks"][0].get("artist").is_none());
+    }
+}

@@ -3,6 +3,7 @@
 //! The Tauri shell in [run] wires the Rust core to the UI. All behavior lives in the modules
 //! below and in the command functions here, which are thin: a front end (the webview now, a
 //! local API later) only calls commands and never touches playback or the library directly.
+//! - [api]: the local HTTP API for scripts, the `tunecraft` command-line tool and AI agents
 //! - [audio]: gapless playback engine, output devices and device fallback
 //! - [library]: folder scanning (lofty tags, incremental, parallel)
 //! - [db]: SQLite track index, user data, albums, playlists, full-text search, migrations
@@ -13,6 +14,7 @@
 //! - [settings]: small JSON settings in the app data directory
 //! - [tags]: tag and cover-art writing with plan + undo (stub)
 
+mod api;
 pub mod art;
 pub mod audio;
 pub mod db;
@@ -51,9 +53,76 @@ struct App {
     hashing: AtomicBool,
     /// (done, total) of the running hash pass.
     hash_progress: Mutex<Option<(usize, usize)>>,
+    /// The local agent API server, while it is switched on.
+    api: Mutex<Option<api::server::Server>>,
+    /// Why the API could not start (a port in use, for example).
+    api_error: Mutex<Option<String>>,
+}
+
+/// Lets the API server reach the app state from its own threads.
+struct TauriHost(tauri::AppHandle);
+
+impl api::server::Host for TauriHost {
+    fn app(&self) -> &App {
+        self.0.state::<App>().inner()
+    }
 }
 
 impl App {
+    fn new(data_dir: PathBuf) -> Self {
+        App {
+            settings: Mutex::new(Settings::load(&data_dir)),
+            data_dir,
+            player: Mutex::new(None),
+            scanning: AtomicBool::new(false),
+            tracker: Mutex::new(PlayTracker::default()),
+            watcher: Mutex::new(None),
+            audio_notice: Mutex::new(None),
+            hashing: AtomicBool::new(false),
+            hash_progress: Mutex::new(None),
+            api: Mutex::new(None),
+            api_error: Mutex::new(None),
+        }
+    }
+
+    /// Current playback state. Never opens the audio device.
+    fn status(&self) -> Status {
+        let slot = self.player.lock().ok();
+        match slot.as_deref().and_then(|s| s.as_ref()) {
+            Some(engine) => engine.status(),
+            None => Status {
+                state: "stopped",
+                index: None,
+                path: None,
+                position_secs: 0.0,
+                duration_secs: None,
+                volume: 1.0,
+                queue_len: 0,
+                underrun_frames: 0,
+                error: None,
+            },
+        }
+    }
+
+    /// Chooses the output device by name (None = system default), saves the choice and closes
+    /// the engine so the next play reopens it on the new device. Playback stops.
+    fn set_device(&self, name: Option<String>) -> Result<(), String> {
+        if let Some(n) = &name
+            && !audio::list_output_devices()?.iter().any(|d| &d.name == n)
+        {
+            return Err(format!("audio output device not found: {n}"));
+        }
+        let mut settings = self.settings.lock().map_err(|_| "settings lock poisoned")?;
+        settings.audio_device = name;
+        settings.save(&self.data_dir)?;
+        *self.player.lock().map_err(|_| "player lock poisoned")? = None; // drops the old engine
+        *self
+            .audio_notice
+            .lock()
+            .map_err(|_| "notice lock poisoned")? = None;
+        Ok(())
+    }
+
     fn with_engine<R>(&self, f: impl FnOnce(&Engine) -> R) -> Result<R, String> {
         let mut slot = self
             .player
@@ -233,19 +302,124 @@ fn relink_log(app: State<App>, limit: i64) -> Result<Vec<db::RelinkLogRow>, Stri
 /// the engine on it. Playback stops.
 #[tauri::command]
 fn set_audio_device(app: State<App>, name: Option<String>) -> Result<(), String> {
-    if let Some(n) = &name
-        && !audio::list_output_devices()?.iter().any(|d| &d.name == n)
-    {
-        return Err(format!("audio output device not found: {n}"));
-    }
-    let mut settings = app.settings.lock().map_err(|_| "settings lock poisoned")?;
-    settings.audio_device = name;
-    settings.save(&app.data_dir)?;
-    *app.player.lock().map_err(|_| "player lock poisoned")? = None; // drops the old engine
-    *app.audio_notice
+    app.set_device(name)
+}
+
+/// Starts, restarts or stops the local agent API to match the saved settings.
+fn api_apply(handle: &tauri::AppHandle) {
+    let app = handle.state::<App>();
+    let (enabled, port) = app
+        .settings
         .lock()
-        .map_err(|_| "notice lock poisoned")? = None;
-    Ok(())
+        .map(|s| (s.api_enabled, s.api_port))
+        .unwrap_or((false, 0));
+    if let Ok(mut slot) = app.api.lock()
+        && let Some(server) = slot.take()
+    {
+        server.stop();
+        api::mark_stopped(&app.data_dir);
+    }
+    if let Ok(mut e) = app.api_error.lock() {
+        *e = None;
+    }
+    if !enabled {
+        return;
+    }
+    let port = if port == 0 { api::DEFAULT_PORT } else { port };
+    let started = api::load_or_create_token(&app.data_dir).and_then(|token| {
+        let host = std::sync::Arc::new(TauriHost(handle.clone()));
+        let server = api::server::Server::start(host, port, token.clone())?;
+        api::write_connection(
+            &app.data_dir,
+            &api::Connection {
+                port: server.port(),
+                token,
+                running: true,
+                pid: std::process::id(),
+            },
+        )?;
+        Ok(server)
+    });
+    match started {
+        Ok(server) => {
+            if let Ok(mut slot) = app.api.lock() {
+                *slot = Some(server);
+            }
+        }
+        Err(e) => {
+            eprintln!("agent API did not start: {e}");
+            if let Ok(mut slot) = app.api_error.lock() {
+                *slot = Some(e);
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiInfo {
+    enabled: bool,
+    port: u16,
+    running: bool,
+    error: Option<String>,
+    /// The file the command-line tool reads to find the port and token.
+    connection_file: String,
+}
+
+fn api_info_of(app: &App) -> ApiInfo {
+    let s = app.settings.lock().map(|s| s.clone()).unwrap_or_default();
+    ApiInfo {
+        enabled: s.api_enabled,
+        port: if s.api_port == 0 {
+            api::DEFAULT_PORT
+        } else {
+            s.api_port
+        },
+        running: app.api.lock().is_ok_and(|a| a.is_some()),
+        error: app.api_error.lock().ok().and_then(|e| e.clone()),
+        connection_file: api::connection_file(&app.data_dir).display().to_string(),
+    }
+}
+
+#[tauri::command]
+fn api_info(app: State<App>) -> ApiInfo {
+    api_info_of(&app)
+}
+
+/// Turns the local agent API on or off and sets its port (None keeps the current one).
+#[tauri::command]
+fn api_set(
+    handle: tauri::AppHandle,
+    app: State<App>,
+    enabled: bool,
+    port: Option<u16>,
+) -> Result<ApiInfo, String> {
+    {
+        let mut s = app.settings.lock().map_err(|_| "settings lock poisoned")?;
+        s.api_enabled = enabled;
+        if let Some(p) = port {
+            s.api_port = p;
+        }
+        s.save(&app.data_dir)?;
+    }
+    api_apply(&handle);
+    Ok(api_info_of(&app))
+}
+
+/// Makes a new API token; the old one stops working at once.
+#[tauri::command]
+fn api_reset_token(handle: tauri::AppHandle, app: State<App>) -> Result<ApiInfo, String> {
+    api::write_connection(
+        &app.data_dir,
+        &api::Connection {
+            port: 0,
+            token: api::new_token()?,
+            running: false,
+            pid: 0,
+        },
+    )?;
+    api_apply(&handle);
+    Ok(api_info_of(&app))
 }
 
 /// Runs an incremental scan of "folder" unless one is already running. Returns false when busy.
@@ -567,21 +741,7 @@ fn set_volume(app: State<App>, volume: f32) -> Result<(), String> {
 /// Current playback state for the UI to poll. Never opens the audio device.
 #[tauri::command]
 fn status(app: State<App>) -> Status {
-    let slot = app.player.lock().ok();
-    match slot.as_deref().and_then(|s| s.as_ref()) {
-        Some(engine) => engine.status(),
-        None => Status {
-            state: "stopped",
-            index: None,
-            path: None,
-            position_secs: 0.0,
-            duration_secs: None,
-            volume: 1.0,
-            queue_len: 0,
-            underrun_frames: 0,
-            error: None,
-        },
-    }
+    app.status()
 }
 
 /// Builds and runs the Tauri application.
@@ -590,20 +750,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let data_dir = app.path().app_data_dir()?;
+            // TUNECRAFT_DATA_DIR keeps tests and portable setups away from the real library data.
+            let data_dir = match std::env::var_os("TUNECRAFT_DATA_DIR") {
+                Some(d) => PathBuf::from(d),
+                None => app.path().app_data_dir()?,
+            };
             std::fs::create_dir_all(&data_dir)?;
-            app.manage(App {
-                settings: Mutex::new(Settings::load(&data_dir)),
-                data_dir,
-                player: Mutex::new(None),
-                scanning: AtomicBool::new(false),
-                tracker: Mutex::new(PlayTracker::default()),
-                watcher: Mutex::new(None),
-                audio_notice: Mutex::new(None),
-                hashing: AtomicBool::new(false),
-                hash_progress: Mutex::new(None),
-            });
+            app.manage(App::new(data_dir));
             let handle = app.handle().clone();
+            api_apply(&handle);
             restart_watcher(&handle);
             start_hash_pass(&handle);
             // Monitor: counts plays and skips, and notices when the output device disappears.
@@ -658,7 +813,10 @@ pub fn run() {
             stop,
             seek,
             set_volume,
-            status
+            status,
+            api_info,
+            api_set,
+            api_reset_token
         ])
         .run(tauri::generate_context!())
         .expect("error while running TuneCraft");

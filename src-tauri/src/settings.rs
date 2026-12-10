@@ -12,6 +12,10 @@ pub struct Settings {
     pub audio_device: Option<String>,
     /// The music folder that was scanned last.
     pub library_folder: Option<String>,
+    /// The local agent API (HTTP on 127.0.0.1) is switched on. Off by default.
+    pub api_enabled: bool,
+    /// Port of the local agent API; 0 means the default (7766).
+    pub api_port: u16,
 }
 
 fn file(dir: &Path) -> PathBuf {
@@ -45,6 +49,8 @@ mod tests {
         let s = Settings {
             audio_device: Some("Speakers".into()),
             library_folder: None,
+            api_enabled: true,
+            api_port: 7801,
         };
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), s);

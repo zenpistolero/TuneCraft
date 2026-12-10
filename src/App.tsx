@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { AgentPanel } from "./AgentPanel";
 import { AlbumGrid } from "./AlbumGrid";
 import { SmartEditor } from "./SmartEditor";
 import { TrackTable, clock } from "./TrackTable";
@@ -35,6 +36,7 @@ const ALBUM_SORTS: [string, string][] = [
 function App() {
   const [settings, setSettings] = useState<Settings>({ audioDevice: null, libraryFolder: null });
   const [devices, setDevices] = useState<AudioDevice[]>([]);
+  const [showAgent, setShowAgent] = useState(false);
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [view, setView] = useState<View>({ kind: "songs" });
@@ -251,7 +253,11 @@ function App() {
             </option>
           ))}
         </select>
+        <button onClick={() => setShowAgent(true)} title="Let scripts and AI agents control TuneCraft">
+          Agent control
+        </button>
       </header>
+      {showAgent && <AgentPanel onClose={() => setShowAgent(false)} />}
 
       {(progress || message || error || info.audioNotice || info.hashing) && (
         <div className="notice">

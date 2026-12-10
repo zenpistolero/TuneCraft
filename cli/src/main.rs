@@ -1,0 +1,857 @@
+//! tunecraft: command-line control for the TuneCraft music player, plus an MCP server for AI agents.
+//!
+//! The app must be running with Agent control switched on. See docs/AGENT_CONTROL.md.
+
+mod client;
+mod mcp;
+mod tools;
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+
+use client::{Api, enc};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "tunecraft",
+    version,
+    about = "Control the TuneCraft music player from a terminal, a script or an AI agent"
+)]
+struct Cli {
+    /// Print the app's JSON reply instead of text
+    #[arg(long, global = true)]
+    json: bool,
+    /// The app's data folder (where api.json lives)
+    #[arg(long, global = true, env = "TUNECRAFT_DATA_DIR")]
+    data_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// What is playing now
+    Status,
+    /// Play something (no arguments: resume)
+    Play(PlayArgs),
+    Pause,
+    Resume,
+    /// Pause if playing, resume if paused
+    Toggle,
+    Stop,
+    Next,
+    #[command(alias = "prev")]
+    Previous,
+    /// Seek: seconds (90), relative (+10 or -10) or minutes:seconds (1:30)
+    Seek {
+        #[arg(allow_hyphen_values = true)]
+        to: String,
+    },
+    /// Volume from 0 to 100
+    Volume {
+        level: u32,
+    },
+    /// Show the queue, or add to / clear it
+    Queue {
+        #[command(subcommand)]
+        cmd: Option<QueueCmd>,
+    },
+    /// Search the library
+    Search {
+        query: Vec<String>,
+        #[arg(long, default_value_t = 25)]
+        limit: u32,
+        /// Sort keys, comma separated, '-' for descending (genre,artist,-year)
+        #[arg(long, allow_hyphen_values = true)]
+        sort: Option<String>,
+        /// Search albums instead of tracks
+        #[arg(long)]
+        albums: bool,
+    },
+    /// Show one track ("current" for the playing one)
+    Info {
+        track: String,
+    },
+    /// Rate a track: 0 to 5 in half steps, or "none"
+    Rate {
+        track: String,
+        stars: String,
+    },
+    /// Mark a track as a favorite
+    Fav {
+        track: String,
+        /// Remove the favorite mark
+        #[arg(long)]
+        off: bool,
+    },
+    /// Set custom field 1 to 4 (no value clears it)
+    Custom {
+        track: String,
+        slot: u8,
+        value: Vec<String>,
+    },
+    /// Playlists
+    Playlist {
+        #[command(subcommand)]
+        cmd: PlaylistCmd,
+    },
+    /// List audio outputs, or choose one
+    Devices {
+        #[command(subcommand)]
+        cmd: Option<DeviceCmd>,
+    },
+    /// Print playback changes as they happen (Ctrl+C to stop)
+    Events,
+    /// Run the MCP (Model Context Protocol) server on stdin/stdout
+    Mcp,
+}
+
+#[derive(clap::Args, Debug, Default)]
+struct PlayArgs {
+    /// Library search text
+    query: Vec<String>,
+    #[arg(long)]
+    id: Option<i64>,
+    /// A playlist id or name
+    #[arg(long)]
+    playlist: Option<String>,
+    /// An album name (use with --artist, the album artist)
+    #[arg(long, requires = "artist")]
+    album: Option<String>,
+    #[arg(long, requires = "album")]
+    artist: Option<String>,
+    #[arg(long, allow_hyphen_values = true)]
+    sort: Option<String>,
+    #[arg(long)]
+    limit: Option<u64>,
+    /// Allow an HDMI/display output
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Subcommand, Debug)]
+enum QueueCmd {
+    /// Add tracks (a search) to the end of the queue
+    Add(PlayArgs),
+    Clear,
+}
+
+#[derive(Subcommand, Debug)]
+enum PlaylistCmd {
+    List,
+    /// Show a playlist's tracks
+    Show {
+        playlist: String,
+    },
+    /// Create a playlist; --smart takes the rules as JSON (or @file.json)
+    Create {
+        name: String,
+        #[arg(long)]
+        smart: Option<String>,
+        /// Fill a manual playlist from a search
+        #[arg(long)]
+        query: Option<String>,
+    },
+    /// Add the tracks matching a search to a manual playlist
+    Add {
+        playlist: String,
+        query: Vec<String>,
+    },
+    /// Replace a smart playlist's rules (JSON)
+    Rules {
+        playlist: String,
+        json: String,
+    },
+    Rename {
+        playlist: String,
+        name: String,
+    },
+    Delete {
+        playlist: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DeviceCmd {
+    List,
+    /// Choose an output by exact name ("default" for the system default)
+    Select {
+        name: String,
+        /// Allow an HDMI/display output
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+type Human = Box<dyn Fn(&Value, &mut dyn Write) -> std::io::Result<()>>;
+
+/// A JSON argument: the text itself, "@file.json" to read a file, or "-" for standard input.
+/// (Quoting JSON on a Windows command line is awkward, so a file is often easier.)
+fn json_arg(arg: &str, what: &str) -> Result<Value, String> {
+    let raw = if let Some(path) = arg.strip_prefix('@') {
+        std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?
+    } else if arg == "-" {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| e.to_string())?;
+        s
+    } else {
+        arg.to_string()
+    };
+    serde_json::from_str(&raw).map_err(|e| format!("{what} is not valid JSON: {e}"))
+}
+
+fn text(parts: &[String]) -> String {
+    parts.join(" ")
+}
+
+fn play_body(a: &PlayArgs, api: &dyn Api) -> Result<Value, String> {
+    let mut b = serde_json::Map::new();
+    if !a.query.is_empty() {
+        b.insert("query".into(), json!(text(&a.query)));
+    }
+    if let Some(id) = a.id {
+        b.insert("id".into(), json!(id));
+    }
+    if let Some(p) = &a.playlist {
+        b.insert("playlist".into(), json!(playlist_id(api, p)?));
+    }
+    if let (Some(album), Some(artist)) = (&a.album, &a.artist) {
+        b.insert(
+            "album".into(),
+            json!({ "albumArtist": artist, "album": album }),
+        );
+    }
+    if let Some(s) = &a.sort {
+        b.insert("sort".into(), json!(s));
+    }
+    if let Some(l) = a.limit {
+        b.insert("limit".into(), json!(l));
+    }
+    if a.force {
+        b.insert("force".into(), json!(true));
+    }
+    Ok(Value::Object(b))
+}
+
+fn ok(api: &dyn Api, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let (status, v) = api.call(method, path, body.as_ref())?;
+    if status >= 400 {
+        return Err(v["error"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("HTTP {status}")));
+    }
+    Ok(v)
+}
+
+/// A playlist given as an id or a name.
+fn playlist_id(api: &dyn Api, which: &str) -> Result<i64, String> {
+    if let Ok(id) = which.parse() {
+        return Ok(id);
+    }
+    let list = ok(api, "GET", "/v1/playlists", None)?;
+    let hits: Vec<&Value> = list["playlists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| {
+            p["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(which))
+        })
+        .collect();
+    match hits.as_slice() {
+        [one] => one["id"].as_i64().ok_or_else(|| "bad playlist".into()),
+        [] => Err(format!("no playlist named \"{which}\"")),
+        _ => Err(format!(
+            "more than one playlist is named \"{which}\"; use its id"
+        )),
+    }
+}
+
+fn mmss(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn stars(rating: &Value) -> String {
+    match rating.as_i64() {
+        Some(r) => format!("{}*", r as f64 / 20.0),
+        None => "-".into(),
+    }
+}
+
+fn track_line(t: &Value) -> String {
+    let s = |k: &str| t[k].as_str().unwrap_or("?").to_string();
+    format!(
+        "{:>6}  {} - {}  [{}]  {}{}",
+        t["id"],
+        s("artist"),
+        s("title"),
+        s("album"),
+        stars(&t["rating"]),
+        if t["favorite"] == true { "  fav" } else { "" }
+    )
+}
+
+fn print_status(v: &Value, out: &mut dyn Write) -> std::io::Result<()> {
+    let state = v["state"].as_str().unwrap_or("?");
+    if state == "stopped" {
+        return writeln!(out, "Stopped.");
+    }
+    let t = &v["track"];
+    let title = t["title"]
+        .as_str()
+        .or_else(|| v["path"].as_str())
+        .unwrap_or("?");
+    writeln!(
+        out,
+        "{}: {} - {} [{}]  {} / {}  vol {:.0}%",
+        if state == "playing" {
+            "Playing"
+        } else {
+            "Paused"
+        },
+        t["artist"].as_str().unwrap_or("?"),
+        title,
+        t["album"].as_str().unwrap_or("?"),
+        mmss(v["positionSecs"].as_f64().unwrap_or(0.0)),
+        mmss(v["durationSecs"].as_f64().unwrap_or(0.0)),
+        v["volume"].as_f64().unwrap_or(1.0) * 100.0
+    )?;
+    writeln!(
+        out,
+        "id {}  rating {}{}  plays {}  queue {}/{}  output: {}",
+        t["id"],
+        stars(&t["rating"]),
+        if t["favorite"] == true { " fav" } else { "" },
+        t["playCount"],
+        v["index"].as_u64().map_or(0, |i| i + 1),
+        v["queueLen"],
+        v["device"].as_str().unwrap_or("?")
+    )?;
+    if let Some(n) = v["audioNotice"].as_str() {
+        writeln!(out, "note: {n}")?;
+    }
+    Ok(())
+}
+
+fn seek_body(to: &str) -> Result<Value, String> {
+    let bad = || format!("cannot read \"{to}\" as a time; use 90, +10, -10 or 1:30");
+    if let Some(d) = to
+        .strip_prefix('+')
+        .or_else(|| to.strip_prefix('-').filter(|r| !r.is_empty()))
+    {
+        let n: f64 = d.parse().map_err(|_| bad())?;
+        return Ok(json!({ "delta": if to.starts_with('-') { -n } else { n } }));
+    }
+    let secs = match to.split_once(':') {
+        Some((m, s)) => {
+            m.parse::<f64>().map_err(|_| bad())? * 60.0 + s.parse::<f64>().map_err(|_| bad())?
+        }
+        None => to.parse().map_err(|_| bad())?,
+    };
+    Ok(json!({ "secs": secs }))
+}
+
+fn track_path(t: &str) -> String {
+    enc(t)
+}
+
+/// Runs one command against the app and writes the result. Not used for "mcp" and "events".
+fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
+    let json_out = cli.json;
+    let w = |e: std::io::Error| e.to_string();
+    // Each arm produces the JSON reply; text mode then formats it.
+    let (reply, human): (Value, Human) = match &cli.cmd {
+        Cmd::Status => (ok(api, "GET", "/v1/status", None)?, Box::new(print_status)),
+        Cmd::Play(a) => {
+            let r = ok(api, "POST", "/v1/play", Some(play_body(a, api)?))?;
+            (
+                r,
+                Box::new(|v, o| match v["first"].as_object() {
+                    Some(_) => writeln!(
+                        o,
+                        "Playing {} track(s), starting with: {}",
+                        v["queued"],
+                        track_line(&v["first"]).trim()
+                    ),
+                    None => writeln!(o, "ok"),
+                }),
+            )
+        }
+        Cmd::Pause | Cmd::Resume | Cmd::Stop | Cmd::Next | Cmd::Previous => {
+            let name = match &cli.cmd {
+                Cmd::Pause => "pause",
+                Cmd::Resume => "resume",
+                Cmd::Stop => "stop",
+                Cmd::Next => "next",
+                _ => "previous",
+            };
+            (
+                ok(api, "POST", &format!("/v1/{name}"), None)?,
+                Box::new(|_, o| writeln!(o, "ok")),
+            )
+        }
+        Cmd::Toggle => {
+            let st = ok(api, "GET", "/v1/status", None)?;
+            let name = if st["state"] == "playing" {
+                "pause"
+            } else {
+                "resume"
+            };
+            (
+                ok(api, "POST", &format!("/v1/{name}"), None)?,
+                Box::new(move |_, o| writeln!(o, "{name}d")),
+            )
+        }
+        Cmd::Seek { to } => (
+            ok(api, "POST", "/v1/seek", Some(seek_body(to)?))?,
+            Box::new(|_, o| writeln!(o, "ok")),
+        ),
+        Cmd::Volume { level } => {
+            if *level > 100 {
+                return Err("volume is 0 to 100".into());
+            }
+            (
+                ok(
+                    api,
+                    "POST",
+                    "/v1/volume",
+                    Some(json!({ "volume": *level as f64 / 100.0 })),
+                )?,
+                Box::new(|_, o| writeln!(o, "ok")),
+            )
+        }
+        Cmd::Queue { cmd: None } => (
+            ok(api, "GET", "/v1/queue", None)?,
+            Box::new(|v, o| {
+                writeln!(
+                    o,
+                    "Queue: {} track(s), current is #{}",
+                    v["total"],
+                    v["index"].as_u64().map_or(0, |i| i + 1)
+                )?;
+                for it in v["items"].as_array().into_iter().flatten() {
+                    let t = &it["track"];
+                    let line = if t.is_null() {
+                        it["path"].as_str().unwrap_or("?").to_string()
+                    } else {
+                        track_line(t)
+                    };
+                    writeln!(o, "{:>5}. {line}", it["position"].as_u64().unwrap_or(0) + 1)?;
+                }
+                Ok(())
+            }),
+        ),
+        Cmd::Queue {
+            cmd: Some(QueueCmd::Add(a)),
+        } => (
+            ok(api, "POST", "/v1/queue", Some(play_body(a, api)?))?,
+            Box::new(|v, o| writeln!(o, "queued {} track(s)", v["queued"])),
+        ),
+        Cmd::Queue {
+            cmd: Some(QueueCmd::Clear),
+        } => (
+            ok(api, "DELETE", "/v1/queue", None)?,
+            Box::new(|_, o| writeln!(o, "cleared")),
+        ),
+        Cmd::Search {
+            query,
+            limit,
+            sort,
+            albums,
+        } => {
+            let mut path = format!(
+                "/v1/{}?q={}&limit={limit}",
+                if *albums { "albums" } else { "search" },
+                enc(&text(query))
+            );
+            if let Some(s) = sort {
+                path.push_str(&format!("&sort={}", enc(s)));
+            }
+            let albums = *albums;
+            (
+                ok(api, "GET", &path, None)?,
+                Box::new(move |v, o| {
+                    writeln!(o, "{} match(es)", v["total"])?;
+                    if albums {
+                        for a in v["albums"].as_array().into_iter().flatten() {
+                            writeln!(
+                                o,
+                                "{} - {} ({}, {} tracks)",
+                                a["albumArtist"].as_str().unwrap_or("?"),
+                                a["album"].as_str().unwrap_or("?"),
+                                a["year"],
+                                a["tracks"]
+                            )?;
+                        }
+                    } else {
+                        for t in v["tracks"].as_array().into_iter().flatten() {
+                            writeln!(o, "{}", track_line(t))?;
+                        }
+                    }
+                    Ok(())
+                }),
+            )
+        }
+        Cmd::Info { track } => (
+            ok(
+                api,
+                "GET",
+                &format!("/v1/tracks/{}", track_path(track)),
+                None,
+            )?,
+            Box::new(print_track),
+        ),
+        Cmd::Rate { track, stars: s } => {
+            let value = if s.eq_ignore_ascii_case("none") {
+                Value::Null
+            } else {
+                json!(
+                    s.parse::<f64>()
+                        .map_err(|_| "stars must be 0 to 5 (half steps) or none".to_string())?
+                )
+            };
+            (
+                ok(
+                    api,
+                    "POST",
+                    &format!("/v1/tracks/{}/rating", track_path(track)),
+                    Some(json!({ "stars": value })),
+                )?,
+                Box::new(|v, o| writeln!(o, "{}", track_line(v))),
+            )
+        }
+        Cmd::Fav { track, off } => (
+            ok(
+                api,
+                "POST",
+                &format!("/v1/tracks/{}/favorite", track_path(track)),
+                Some(json!({ "favorite": !off })),
+            )?,
+            Box::new(|v, o| writeln!(o, "{}", track_line(v))),
+        ),
+        Cmd::Custom { track, slot, value } => {
+            let v = if value.is_empty() {
+                Value::Null
+            } else {
+                json!(text(value))
+            };
+            (
+                ok(
+                    api,
+                    "POST",
+                    &format!("/v1/tracks/{}/custom/{slot}", track_path(track)),
+                    Some(json!({ "value": v })),
+                )?,
+                Box::new(|v, o| print_track(v, o)),
+            )
+        }
+        Cmd::Playlist { cmd } => return playlist(cli, cmd, api, out),
+        Cmd::Devices {
+            cmd: None | Some(DeviceCmd::List),
+        } => (
+            ok(api, "GET", "/v1/devices", None)?,
+            Box::new(|v, o| {
+                for d in v["devices"].as_array().into_iter().flatten() {
+                    let name = d["name"].as_str().unwrap_or("?");
+                    writeln!(
+                        o,
+                        "{}{}{}{}",
+                        name,
+                        if d["isDefault"] == true {
+                            "  (system default)"
+                        } else {
+                            ""
+                        },
+                        if d["isHdmi"] == true {
+                            "  (HDMI/display: refused)"
+                        } else {
+                            ""
+                        },
+                        if v["active"].as_str() == Some(name) {
+                            "  <- playing"
+                        } else {
+                            ""
+                        }
+                    )?;
+                }
+                Ok(())
+            }),
+        ),
+        Cmd::Devices {
+            cmd: Some(DeviceCmd::Select { name, force }),
+        } => {
+            let n = if name.eq_ignore_ascii_case("default") {
+                Value::Null
+            } else {
+                json!(name)
+            };
+            (
+                ok(
+                    api,
+                    "POST",
+                    "/v1/devices/select",
+                    Some(json!({ "name": n, "force": force })),
+                )?,
+                Box::new(|_, o| writeln!(o, "ok")),
+            )
+        }
+        Cmd::Events | Cmd::Mcp => return Err("handled elsewhere".into()),
+    };
+    if json_out {
+        writeln!(out, "{reply}").map_err(w)
+    } else {
+        human(&reply, out).map_err(w)
+    }
+}
+
+fn print_track(t: &Value, o: &mut dyn Write) -> std::io::Result<()> {
+    writeln!(o, "{}", track_line(t))?;
+    writeln!(
+        o,
+        "  genre {}  year {}  bpm {}  plays {}  skips {}  file {}",
+        t["genre"].as_str().unwrap_or("-"),
+        t["year"],
+        t["bpm"],
+        t["playCount"],
+        t["skipCount"],
+        t["path"].as_str().unwrap_or("?")
+    )?;
+    for n in 1..=4 {
+        if let Some(c) = t[format!("custom{n}")].as_str() {
+            writeln!(o, "  custom{n}: {c}")?;
+        }
+    }
+    Ok(())
+}
+
+fn playlist(
+    cli: &Cli,
+    cmd: &PlaylistCmd,
+    api: &dyn Api,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let w = |e: std::io::Error| e.to_string();
+    let reply = match cmd {
+        PlaylistCmd::List => ok(api, "GET", "/v1/playlists", None)?,
+        PlaylistCmd::Show { playlist } => ok(
+            api,
+            "GET",
+            &format!(
+                "/v1/playlists/{}/tracks?limit=200",
+                playlist_id(api, playlist)?
+            ),
+            None,
+        )?,
+        PlaylistCmd::Create { name, smart, query } => {
+            let mut b = json!({ "name": name });
+            if let Some(r) = smart {
+                b["rules"] = json_arg(r, "--smart")?;
+            }
+            if let Some(q) = query {
+                b["query"] = json!(q);
+            }
+            ok(api, "POST", "/v1/playlists", Some(b))?
+        }
+        PlaylistCmd::Add { playlist, query } => ok(
+            api,
+            "POST",
+            &format!("/v1/playlists/{}/tracks", playlist_id(api, playlist)?),
+            Some(json!({ "query": text(query) })),
+        )?,
+        PlaylistCmd::Rules { playlist, json: r } => {
+            let rules = json_arg(r, "rules")?;
+            ok(
+                api,
+                "PATCH",
+                &format!("/v1/playlists/{}", playlist_id(api, playlist)?),
+                Some(json!({ "rules": rules })),
+            )?
+        }
+        PlaylistCmd::Rename { playlist, name } => ok(
+            api,
+            "PATCH",
+            &format!("/v1/playlists/{}", playlist_id(api, playlist)?),
+            Some(json!({ "name": name })),
+        )?,
+        PlaylistCmd::Delete { playlist } => ok(
+            api,
+            "DELETE",
+            &format!("/v1/playlists/{}", playlist_id(api, playlist)?),
+            None,
+        )?,
+    };
+    if cli.json {
+        return writeln!(out, "{reply}").map_err(w);
+    }
+    match cmd {
+        PlaylistCmd::List => {
+            for p in reply["playlists"].as_array().into_iter().flatten() {
+                writeln!(
+                    out,
+                    "{:>4}  {}{}  ({} tracks)",
+                    p["id"],
+                    p["name"].as_str().unwrap_or("?"),
+                    if p["smart"] == true { "  [smart]" } else { "" },
+                    p["tracks"]
+                )
+                .map_err(w)?;
+            }
+        }
+        PlaylistCmd::Show { .. } => {
+            writeln!(out, "{} track(s)", reply["total"]).map_err(w)?;
+            for t in reply["tracks"].as_array().into_iter().flatten() {
+                writeln!(out, "{}", track_line(t)).map_err(w)?;
+            }
+        }
+        PlaylistCmd::Create { .. } => {
+            writeln!(out, "created playlist {}", reply["id"]).map_err(w)?
+        }
+        PlaylistCmd::Add { .. } => writeln!(out, "added {} track(s)", reply["added"]).map_err(w)?,
+        _ => writeln!(out, "ok").map_err(w)?,
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let dir = cli
+        .data_dir
+        .clone()
+        .unwrap_or_else(client::default_data_dir);
+    let conn = match client::locate(&dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("tunecraft: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let result = match &cli.cmd {
+        Cmd::Mcp => mcp::serve(&conn, std::io::stdin().lock(), std::io::stdout().lock())
+            .map_err(|e| e.to_string()),
+        Cmd::Events => conn.events(|data| {
+            println!("{data}");
+            std::io::stdout().flush().is_ok()
+        }),
+        _ => run(&cli, &conn, &mut std::io::stdout().lock()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("tunecraft: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    struct Fake(RefCell<Vec<String>>);
+    impl Api for Fake {
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<&Value>,
+        ) -> Result<(u16, Value), String> {
+            self.0.borrow_mut().push(format!(
+                "{method} {path} {}",
+                body.map(Value::to_string).unwrap_or_default()
+            ));
+            Ok((
+                200,
+                match path {
+                    "/v1/playlists" if method == "GET" => {
+                        json!({"playlists": [{"id": 4, "name": "Chill", "smart": false, "tracks": 2}]})
+                    }
+                    _ => {
+                        json!({"ok": true, "queued": 3, "first": {"id": 1, "title": "T", "artist": "A", "album": "B", "rating": 90}})
+                    }
+                },
+            ))
+        }
+    }
+
+    fn run_args(args: &[&str]) -> (Vec<String>, String) {
+        let cli =
+            Cli::try_parse_from(std::iter::once("tunecraft").chain(args.iter().copied())).unwrap();
+        let fake = Fake(RefCell::new(vec![]));
+        let mut out = Vec::new();
+        run(&cli, &fake, &mut out).unwrap();
+        (fake.0.into_inner(), String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn parses_and_maps_commands() {
+        let (calls, out) = run_args(&["play", "dark", "side"]);
+        assert_eq!(calls, vec![r#"POST /v1/play {"query":"dark side"}"#]);
+        assert!(out.contains("Playing 3 track(s)"), "{out}");
+        assert_eq!(
+            run_args(&["rate", "current", "4.5"]).0,
+            vec![r#"POST /v1/tracks/current/rating {"stars":4.5}"#]
+        );
+        assert_eq!(
+            run_args(&["rate", "7", "none"]).0,
+            vec![r#"POST /v1/tracks/7/rating {"stars":null}"#]
+        );
+        assert_eq!(
+            run_args(&["fav", "current", "--off"]).0,
+            vec![r#"POST /v1/tracks/current/favorite {"favorite":false}"#]
+        );
+        assert_eq!(
+            run_args(&["volume", "50"]).0,
+            vec![r#"POST /v1/volume {"volume":0.5}"#]
+        );
+        assert_eq!(
+            run_args(&["seek", "1:30"]).0,
+            vec![r#"POST /v1/seek {"secs":90.0}"#]
+        );
+        assert_eq!(
+            run_args(&["seek", "-10"]).0,
+            vec![r#"POST /v1/seek {"delta":-10.0}"#]
+        );
+        assert_eq!(
+            run_args(&[
+                "search", "miles", "davis", "--sort", "-year", "--limit", "5"
+            ])
+            .0,
+            vec!["GET /v1/search?q=miles%20davis&limit=5&sort=-year "]
+        );
+        assert_eq!(
+            run_args(&["play", "--album", "Kind of Blue", "--artist", "Miles Davis"]).0,
+            vec![r#"POST /v1/play {"album":{"album":"Kind of Blue","albumArtist":"Miles Davis"}}"#]
+        );
+        assert_eq!(run_args(&["queue", "clear"]).0, vec!["DELETE /v1/queue "]);
+        assert_eq!(
+            run_args(&["playlist", "create", "Hot", "--smart", r#"{"rules":[]}"#]).0,
+            vec![r#"POST /v1/playlists {"name":"Hot","rules":{"rules":[]}}"#]
+        );
+        let (calls, _) = run_args(&["play", "--playlist", "chill"]);
+        assert_eq!(
+            calls[1], r#"POST /v1/play {"playlist":4}"#,
+            "names resolve to ids"
+        );
+        assert!(run_args(&["--json", "status"]).1.starts_with('{'));
+    }
+
+    #[test]
+    fn rejects_bad_arguments() {
+        assert!(Cli::try_parse_from(["tunecraft", "rate", "current"]).is_err());
+        assert!(
+            Cli::try_parse_from(["tunecraft", "play", "--album", "X"]).is_err(),
+            "album needs artist"
+        );
+        assert!(Cli::try_parse_from(["tunecraft", "nonsense"]).is_err());
+        assert!(seek_body("abc").is_err());
+    }
+}
