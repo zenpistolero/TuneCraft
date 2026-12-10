@@ -6,6 +6,7 @@
 //! - [audio]: gapless playback engine, output devices and device fallback
 //! - [library]: folder scanning (lofty tags, incremental, parallel)
 //! - [db]: SQLite track index, user data, albums, playlists, full-text search, migrations
+//! - [hash]: audio-content hashes that let play history follow files that are moved or renamed
 //! - [art]: album cover art and the thumbnail cache
 //! - [stats]: play and skip counting
 //! - [watch]: folder watching that triggers incremental rescans
@@ -15,6 +16,7 @@
 pub mod art;
 pub mod audio;
 pub mod db;
+pub mod hash;
 pub mod library;
 pub mod settings;
 pub mod stats;
@@ -45,6 +47,10 @@ struct App {
     watcher: Mutex<Option<watch::LibraryWatcher>>,
     /// Why the audio output is not the one the user chose, if it is not.
     audio_notice: Mutex<Option<String>>,
+    /// A background hash pass is running.
+    hashing: AtomicBool,
+    /// (done, total) of the running hash pass.
+    hash_progress: Mutex<Option<(usize, usize)>>,
 }
 
 impl App {
@@ -179,6 +185,14 @@ struct AppInfo {
     audio_notice: Option<String>,
     /// The library folder is being watched for changes.
     watching: bool,
+    /// Progress of the background hash pass (files done, files to do), while it runs.
+    hashing: Option<HashingInfo>,
+}
+
+#[derive(Serialize)]
+struct HashingInfo {
+    done: usize,
+    total: usize,
 }
 
 #[tauri::command]
@@ -186,7 +200,33 @@ fn app_info(app: State<App>) -> AppInfo {
     AppInfo {
         audio_notice: app.audio_notice.lock().ok().and_then(|n| n.clone()),
         watching: app.watcher.lock().is_ok_and(|w| w.is_some()),
+        hashing: app
+            .hash_progress
+            .lock()
+            .ok()
+            .and_then(|p| *p)
+            .map(|(done, total)| HashingInfo { done, total }),
     }
+}
+
+/// Number of remembered files that are gone (their ratings, counts and playlist entries are kept
+/// in case they come back or reappear under another name).
+#[tauri::command]
+fn orphan_count(app: State<App>) -> Result<i64, String> {
+    app.db()?.orphan_count()
+}
+
+/// Forgets the history of files that have been gone for more than "older_than_days" days.
+/// Only ever runs when asked. Returns how many were removed.
+#[tauri::command]
+fn purge_orphans(app: State<App>, older_than_days: i64) -> Result<usize, String> {
+    app.db()?.purge_orphans(older_than_days)
+}
+
+/// The newest moved or copied file relinks, newest first.
+#[tauri::command]
+fn relink_log(app: State<App>, limit: i64) -> Result<Vec<db::RelinkLogRow>, String> {
+    app.db()?.relink_log(limit.clamp(1, 500))
 }
 
 /// Chooses the output device by name (None = system default), saves the choice and reopens
@@ -226,6 +266,7 @@ fn scan_now(handle: &tauri::AppHandle, folder: &str, background: bool) -> bool {
         })
     });
     app.scanning.store(false, Ordering::SeqCst);
+    start_hash_pass(handle);
     match result {
         Ok(s) if background && s.added + s.updated + s.removed == 0 => {}
         Ok(s) => {
@@ -236,6 +277,64 @@ fn scan_now(handle: &tauri::AppHandle, folder: &str, background: bool) -> bool {
         }
     }
     true
+}
+
+/// Hashes the audio of every track that has no current hash, in the background and at low
+/// priority, then relinks moved or copied files to their history. Does nothing when a pass is
+/// already running (it picks up newly scanned files itself). Progress is part of "app_info";
+/// "relinked" is emitted with a summary when history was carried over.
+fn start_hash_pass(handle: &tauri::AppHandle) {
+    let app = handle.state::<App>();
+    if app.hashing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let handle = handle.clone();
+    let spawned = std::thread::Builder::new()
+        .name("tunecraft-hash".into())
+        .spawn({
+            let handle = handle.clone();
+            move || {
+                let app = handle.state::<App>();
+                let mut total = hash::HashSummary::default();
+                if let Ok(db) = app.db() {
+                    let stop = AtomicBool::new(false);
+                    loop {
+                        let wait = || app.scanning.load(Ordering::SeqCst);
+                        let progress = |p: hash::HashProgress| {
+                            if let Ok(mut slot) = app.hash_progress.lock() {
+                                *slot = Some((p.done, p.total));
+                            }
+                        };
+                        match hash::run_pass(&db, 2, &stop, &wait, &progress) {
+                            Ok(s) => {
+                                let worked = s.hashed + s.unreadable > 0;
+                                total.hashed += s.hashed;
+                                total.moved += s.moved;
+                                total.copied += s.copied;
+                                // Files that appeared during the pass are picked up by another round.
+                                if !worked || db.pending_hash_count().unwrap_or(0) == 0 {
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("hash pass failed: {e}");
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Ok(mut slot) = app.hash_progress.lock() {
+                    *slot = None;
+                }
+                app.hashing.store(false, Ordering::SeqCst);
+                if total.moved + total.copied > 0 {
+                    let _ = handle.emit("relinked", total);
+                }
+            }
+        });
+    if spawned.is_err() {
+        app.hashing.store(false, Ordering::SeqCst);
+    }
 }
 
 /// (Re)starts watching the saved library folder. Does nothing when there is none or it is
@@ -501,9 +600,12 @@ pub fn run() {
                 tracker: Mutex::new(PlayTracker::default()),
                 watcher: Mutex::new(None),
                 audio_notice: Mutex::new(None),
+                hashing: AtomicBool::new(false),
+                hash_progress: Mutex::new(None),
             });
             let handle = app.handle().clone();
             restart_watcher(&handle);
+            start_hash_pass(&handle);
             // Monitor: counts plays and skips, and notices when the output device disappears.
             std::thread::Builder::new()
                 .name("tunecraft-monitor".into())
@@ -525,6 +627,9 @@ pub fn run() {
             audio_devices,
             get_settings,
             app_info,
+            orphan_count,
+            purge_orphans,
+            relink_log,
             set_audio_device,
             start_scan,
             source_count,

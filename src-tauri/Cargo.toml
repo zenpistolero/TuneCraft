@@ -27,8 +27,10 @@ lofty = "0.26.0"
 walkdir = "3.1.0"
 rayon = "1.12.0"
 tauri-plugin-dialog = "2.9.0"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "gif", "webp"] }
 notify = "9.0.0"
+blake3 = "1.8.9"
+thread-priority = "3.1.1"
 
 [profile.release]
 codegen-units = 1
@@ -36,3 +38,4 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+

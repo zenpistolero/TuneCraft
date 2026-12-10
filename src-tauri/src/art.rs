@@ -2,7 +2,8 @@
 //! inside the app data directory (never in the music folder).
 //!
 //! Order: a picture embedded in one of the album's files first, then a folder image named cover,
-//! folder or front (jpg, jpeg or png) next to the tracks. Music files are only read, never written.
+//! folder or front (jpg, jpeg or png) next to the tracks, then the Windows Media Player files
+//! (AlbumArt_{GUID}_Large.jpg, then AlbumArtSmall.jpg). Music files are only read, never written.
 //! Thumbnails are made lazily, the first time an album is shown. A cached thumbnail is named after
 //! a hash of its source file (path, modified time, size), so changed art is picked up and nothing
 //! stale is ever served.
@@ -22,6 +23,8 @@ pub const THUMB_PX: u32 = 256;
 const JPEG_QUALITY: u8 = 82;
 const FOLDER_NAMES: [&str; 3] = ["cover", "folder", "front"];
 const FOLDER_EXTS: [&str; 3] = ["jpg", "jpeg", "png"];
+/// Windows Media Player leaves "AlbumArt_{GUID}_Large.jpg" (best) and "AlbumArtSmall.jpg" (last resort).
+const WMP_SMALL: &str = "albumartsmall.jpg";
 /// How many files / folders of one album are tried before giving up.
 const TRIES: usize = 3;
 
@@ -87,7 +90,8 @@ pub fn album_thumb(data_dir: &Path, sources: &[ArtSource]) -> Option<Vec<u8>> {
     None
 }
 
-/// The best cover image file in a folder: cover, folder, then front; jpg, jpeg, then png.
+/// The best cover image file in a folder: cover, folder, then front; jpg, jpeg, then png; then
+/// the Windows Media Player large and small album art.
 pub fn find_folder_image(dir: &Path) -> Option<PathBuf> {
     let mut files: HashMap<String, PathBuf> = HashMap::new();
     for entry in fs::read_dir(dir).ok()?.flatten() {
@@ -98,10 +102,23 @@ pub fn find_folder_image(dir: &Path) -> Option<PathBuf> {
             );
         }
     }
-    FOLDER_NAMES
+    let named = FOLDER_NAMES
         .iter()
         .flat_map(|n| FOLDER_EXTS.iter().map(move |e| format!("{n}.{e}")))
-        .find_map(|name| files.remove(&name))
+        .find_map(|name| files.remove(&name));
+    if named.is_some() {
+        return named;
+    }
+    // Several large images can exist (one per album GUID); the name order keeps it stable.
+    let mut large: Vec<&String> = files
+        .keys()
+        .filter(|n| n.starts_with("albumart_") && n.ends_with("_large.jpg"))
+        .collect();
+    large.sort();
+    if let Some(name) = large.first().copied().cloned() {
+        return files.remove(&name);
+    }
+    files.remove(WMP_SMALL)
 }
 
 /// The front cover (or else the first picture) embedded in a music file's tags.
@@ -115,9 +132,17 @@ fn embedded_picture(path: &Path) -> Option<Vec<u8>> {
     Some(pic.data().to_vec())
 }
 
-/// Decodes a JPEG or PNG and returns it as a JPEG no larger than THUMB_PX on its longest side.
+/// Decodes a JPEG, PNG, BMP, GIF or WebP and returns it as a JPEG no larger than THUMB_PX on its longest side.
 pub fn make_thumb(bytes: &[u8]) -> Option<Vec<u8>> {
-    let img = image::load_from_memory(bytes).ok()?;
+    let img = image::load_from_memory(bytes).ok().or_else(|| {
+        // Some taggers leave a few junk bytes in front of the image: retry from a JPEG or PNG start.
+        let head = &bytes[..bytes.len().min(64)];
+        let at = head
+            .windows(3)
+            .position(|w| w == [0xff, 0xd8, 0xff])
+            .or_else(|| head.windows(4).position(|w| w == [0x89, b'P', b'N', b'G']))?;
+        image::load_from_memory(&bytes[at..]).ok()
+    })?;
     let img = if img.width() <= THUMB_PX && img.height() <= THUMB_PX {
         img
     } else {
@@ -314,5 +339,70 @@ mod tests {
         assert!(album_thumb(&data, &sources).is_some());
         fs::remove_dir_all(music).ok();
         fs::remove_dir_all(data).ok();
+    }
+
+    #[test]
+    fn windows_media_player_art_is_the_fallback() {
+        let dir = std::env::temp_dir().join(format!("tunecraft-wmp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let touch = |n: &str| fs::write(dir.join(n), b"x").unwrap();
+        assert_eq!(find_folder_image(&dir), None);
+        touch("AlbumArtSmall.jpg");
+        assert_eq!(
+            find_folder_image(&dir).unwrap().file_name().unwrap(),
+            "AlbumArtSmall.jpg"
+        );
+        touch("AlbumArt_{ABC}_Small.jpg");
+        assert_eq!(
+            find_folder_image(&dir).unwrap().file_name().unwrap(),
+            "AlbumArtSmall.jpg"
+        );
+        touch("AlbumArt_{ABC}_Large.jpg");
+        assert_eq!(
+            find_folder_image(&dir).unwrap().file_name().unwrap(),
+            "AlbumArt_{ABC}_Large.jpg"
+        );
+        touch("Folder.jpg");
+        assert_eq!(
+            find_folder_image(&dir).unwrap().file_name().unwrap(),
+            "Folder.jpg"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn junk_bytes_before_the_image_are_skipped() {
+        let img = image::RgbImage::from_pixel(40, 30, image::Rgb([10, 200, 10]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let mut bytes = vec![0u8, 0, 3, 0, 0];
+        bytes.extend_from_slice(png.get_ref());
+        assert!(make_thumb(&bytes).is_some());
+        assert!(make_thumb(&[]).is_none());
+        assert!(make_thumb(b"not an image at all").is_none());
+    }
+
+    #[test]
+    fn thumbnails_from_every_decodable_format() {
+        let img = image::RgbImage::from_pixel(600, 400, image::Rgb([200, 30, 30]));
+        for fmt in [
+            image::ImageFormat::Png,
+            image::ImageFormat::Jpeg,
+            image::ImageFormat::Bmp,
+            image::ImageFormat::Gif,
+            image::ImageFormat::WebP,
+        ] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(img.clone())
+                .write_to(&mut bytes, fmt)
+                .unwrap();
+            let thumb =
+                make_thumb(bytes.get_ref()).unwrap_or_else(|| panic!("{fmt:?} not decoded"));
+            let back = image::load_from_memory(&thumb).unwrap();
+            assert_eq!(back.width(), THUMB_PX, "{fmt:?}");
+        }
     }
 }

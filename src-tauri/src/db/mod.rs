@@ -17,10 +17,12 @@ use serde::{Deserialize, Serialize};
 
 mod albums;
 mod playlists;
+mod relink;
 mod source;
 
 pub use albums::{AlbumRow, ArtSource};
 pub use playlists::{Op, PlaylistInfo, Rule, SmartRules, export_destination, to_m3u8};
+pub use relink::{PendingHash, Relink, RelinkLogRow};
 pub use source::Source;
 
 /// Migration N (0-based) upgrades the schema from version N to N+1. Never edit one that has
@@ -124,6 +126,31 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (playlist_id, position)
     );
     CREATE INDEX playlist_items_path ON playlist_items (path);",
+    "-- Audio-content hashes (see the hash module): one per path, recomputed when mtime or size change.
+    -- A NULL hash marks a file that is not readable audio. Rows of removed files are kept so an
+    -- orphaned user_data row can be matched to a new path with the same audio.
+    CREATE TABLE audio_hash (
+        path TEXT PRIMARY KEY,
+        mtime INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        hash TEXT
+    );
+    CREATE INDEX audio_hash_hash ON audio_hash (hash);
+    -- orphaned_at: when the file went away (NULL while it exists). inherit_ok: this file is new
+    -- enough to inherit history on its first hash; files already in the library never do.
+    ALTER TABLE user_data ADD COLUMN orphaned_at INTEGER;
+    ALTER TABLE user_data ADD COLUMN inherit_ok INTEGER NOT NULL DEFAULT 1;
+    UPDATE user_data SET inherit_ok = 0;
+    UPDATE user_data SET orphaned_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+        WHERE path NOT IN (SELECT path FROM tracks);
+    CREATE TABLE relink_log (
+        id INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        from_path TEXT NOT NULL,
+        to_path TEXT NOT NULL,
+        hash TEXT NOT NULL
+    );",
 ];
 
 /// One track as read from a file (what the scanner stores).
@@ -302,9 +329,13 @@ impl Db {
                      WHERE tag_seeded = 0",
                 )
                 .map_err(|e| e.to_string())?;
+            let mut back = tx
+                .prepare_cached("UPDATE user_data SET orphaned_at = NULL WHERE path = ?1 AND orphaned_at IS NOT NULL")
+                .map_err(|e| e.to_string())?;
             for t in upserts {
                 seed.execute(params![t.path, now, t.seed_rating])
                     .map_err(|e| e.to_string())?;
+                back.execute([&t.path]).map_err(|e| e.to_string())?;
                 up.execute(params![
                     t.path,
                     t.mtime,
@@ -334,8 +365,16 @@ impl Db {
             let mut del = tx
                 .prepare_cached("DELETE FROM tracks WHERE path = ?1")
                 .map_err(|e| e.to_string())?;
+            // The file index forgets removed files; their user data stays, marked as orphaned
+            // so a new file with the same audio can take it over.
+            let mut orphan = tx
+                .prepare_cached(
+                    "UPDATE user_data SET orphaned_at = ?2 WHERE path = ?1 AND orphaned_at IS NULL",
+                )
+                .map_err(|e| e.to_string())?;
             for p in remove {
                 del.execute([p]).map_err(|e| e.to_string())?;
+                orphan.execute(params![p, now]).map_err(|e| e.to_string())?;
             }
         }
         tx.commit().map_err(|e| e.to_string())

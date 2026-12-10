@@ -45,7 +45,7 @@ function App() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<PlayerStatus | null>(null);
-  const [info, setInfo] = useState<AppInfo>({ audioNotice: null, watching: false });
+  const [info, setInfo] = useState<AppInfo>({ audioNotice: null, watching: false, hashing: null });
   const [renaming, setRenaming] = useState(false);
   const [editingRules, setEditingRules] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -76,6 +76,16 @@ function App() {
         setMessage(
           s.filesFound + " files: " + s.added + " added, " + s.updated + " updated, " +
             s.removed + " removed, " + s.failed + " unreadable (" + (s.elapsedMs / 1000).toFixed(1) + " s)",
+        );
+        setReloadTick((t) => t + 1);
+        refreshPlaylists();
+      }),
+      listen<{ moved: number; copied: number }>("relinked", (e) => {
+        const { moved, copied } = e.payload;
+        setMessage(
+          (moved > 0 ? moved + " moved or renamed file(s) matched to their history" : "") +
+            (moved > 0 && copied > 0 ? ", " : "") +
+            (copied > 0 ? copied + " copy(ies) inherited ratings and counts" : ""),
         );
         setReloadTick((t) => t + 1);
         refreshPlaylists();
@@ -243,7 +253,7 @@ function App() {
         </select>
       </header>
 
-      {(progress || message || error || info.audioNotice) && (
+      {(progress || message || error || info.audioNotice || info.hashing) && (
         <div className="notice">
           {progress && (
             <>
@@ -254,6 +264,11 @@ function App() {
             </>
           )}
           {!progress && message}
+          {info.hashing && (
+            <span style={{ opacity: 0.7 }}>
+              {" "}Matching files for move tracking… {info.hashing.done} / {info.hashing.total}
+            </span>
+          )}
           {info.audioNotice && <span className="warn"> {info.audioNotice}</span>}
           {error && <span className="error"> {error}</span>}
         </div>
@@ -406,3 +421,4 @@ function App() {
 }
 
 export default App;
+

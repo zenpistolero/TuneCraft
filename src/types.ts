@@ -98,9 +98,11 @@ export interface PlaylistInfo {
 export interface AppInfo {
   audioNotice: string | null;
   watching: boolean;
+  hashing: { done: number; total: number } | null;
 }
 /** Anything shown as a list of tracks; the backend answers count, page and play for each. */
 export type Source =
   | { kind: "library"; search: string; sorts: SortKey[] }
   | { kind: "album"; albumArtist: string; album: string }
   | { kind: "playlist"; id: number };
+

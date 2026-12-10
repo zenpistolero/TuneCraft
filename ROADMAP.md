@@ -9,11 +9,12 @@ Full reasoning: [docs/research/plan.md](docs/research/plan.md).
 - [ ] Big-list prototype: 150,000 synthetic tracks in SQLite with a virtualized table; confirm scroll and search speed
 - [ ] Decision gate: if both pass, commit to this stack
 
-## Current milestone: moved-file tracking
+## Done: moved-file tracking
 Keep ratings, favorites, counts, custom fields and playlist membership when files move, are renamed, or get their tags edited.
 - An audio-content hash per track (the audio data only, so tag edits, renames and moves do not change it), computed in the background after a scan, incrementally and resumable.
 - Files that disappear become orphans (their user data and playlist entries are kept). A new file with a matching hash takes the history back; a new copy of a file that still exists inherits it by copy. Every relink is logged.
 - Cover finder gains the Windows Media Player file names and more image formats.
+- Still to do for this feature, on the settings page: a "forget missing files" button (the `purge_orphans` command exists), a relink history view (`relink_log`), and a manual "these two files are the same song" link for re-encodes (needs acoustic fingerprinting, below).
 
 ## Phase 1 — MVP alpha (4–6 weeks, Windows first)
 - Library (done so far: ratings (stars, half-star capable), favorite and 4 custom fields in the database that survive rescans, column chooser, multi-column sort; one folder, background scan, folder watching that rescans on add, change and remove, SQLite + FTS5, incremental rescan, virtualized songs table, device choice with fallback to a non-HDMI output, play and skip counts): multiple folders, tolerate offline drives, import iTunes/Apple Music library XML (play counts, ratings, playlists)
@@ -98,12 +99,22 @@ One page, many tabs, kept simple. Planned tabs: General, Library, Organization l
 - **Licensing:** prefer a pure-Rust MIT or BSD implementation. `rusty-chromaprint` (MIT) is a port of Chromaprint; because the original Chromaprint library is LGPL-2.1, check where the port's code comes from before depending on it. Linking libchromaprint itself (LGPL-2.1) is acceptable only if needed, and only dynamically linked. Writing our own implementation from the published algorithm is the fallback.
 - **AcoustID web service:** needs an application API key and has its own terms (free for non-commercial use, a rate limit of about 3 requests per second); only fingerprints and durations are sent, never audio.
 
+## Optional FFmpeg fallback decoder (planned)
+Chris's library has about 17,900 WMA files (84 GB, 528 of them WMA Lossless) that symphonia cannot decode, and he is keeping them as WMA. They need to be playable without changing TuneCraft's MIT license.
+- **Opt-in, never bundled.** Settings button "Enable extra formats (FFmpeg)" downloads an official static FFmpeg build on demand (gyan.dev or BtbN on Windows, the equivalent official builds on macOS and Linux), verifies its checksum, and stores it in the app data directory. Nothing FFmpeg is shipped with TuneCraft, so TuneCraft stays MIT (the same approach Audacity uses).
+- **Sidecar process.** FFmpeg runs as a separate process that decodes to PCM and streams it to the existing cpal output. It is used only when symphonia cannot decode a file, so everything symphonia handles keeps the normal gapless path. Gapless and seeking across the sidecar need a design pass.
+- **Without it,** such files show as unsupported, with a hint to turn on extra formats. They stay in the library and keep their ratings and counts.
+- **WMA tags (ASF) need a reader too.** lofty 0.26 has no ASF support (its modules cover AAC, APE, DSF, FLAC, ID3, IFF/WAV/AIFF, MP4, MPEG, Musepack, Ogg and WavPack), so WMA files currently get no tags from the scanner. Options to evaluate: a small MIT-compatible ASF tag reader written for this project (the container is documented in Microsoft's public ASF specification), a licence-checked Rust crate, or reading tags through the FFmpeg sidecar's ffprobe once it is enabled.
+- **Rejected:** writing a WMA decoder from scratch. The codec has no complete public specification, and the known open implementations are LGPL derivatives, which is a licensing risk for an MIT project.
+
 ## Later
 - **Tag writeback:** write ratings, favorites and other user data back to file tags (opt-in, through the plan, preview and undo flow). See Library organization levels above. Until then everything the user sets lives in the database only.
 - Plugin and theme API (sandboxed), Subsonic/Navidrome client, remote-control web UI, local sonic-similarity radio, word-synced lyrics, classical-music views, podcasts, internet radio, device sync
 
 ## Non-goals (for now)
 iPhone sync, streaming-service playback and DRM (Digital Rights Management), video, a store.
+
+
 
 
 

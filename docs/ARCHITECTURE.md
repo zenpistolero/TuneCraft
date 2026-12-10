@@ -17,6 +17,7 @@ Status: pre-alpha. The audio module works; modules marked *stub* contain only do
 │  watch.rs  folder watching, debounced rescans        (working)             │
 │  stats.rs  play and skip counting                    (working)             │
 │  art.rs    album cover art, thumbnail cache          (working)             │
+│  hash.rs   audio-content hashes, relink pass         (working)             │
 │  db/       SQLite schema, migrations, FTS5, albums,                        │
 │            playlists, sources                        (working)             │
 │  tags/     read/write tags and cover art, plan+undo  (stub)                │
@@ -46,8 +47,9 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 - **Albums:** tracks are grouped by album artist (else artist) plus album, ignoring case; tracks without an album name are not in any album. Covers come from an embedded picture first, then a folder image named cover, folder or front (jpg, jpeg, png). Thumbnails (256 px JPEG, made lazily on first view) are cached in `thumbs/` in the app data directory, named by a hash of the source file's path, modified time and size, so changed art is picked up and the music folder is never written to. Albums without art show a placeholder; the cover finder does not guess other file names yet.
 - **Playlists:** manual playlists (an ordered list of paths) and smart playlists (saved rules: field, operator and value joined by AND or OR, plus sort and limit) are stored in the same user-data side of the database, keyed by path like `user_data`, so they survive rescans and index rebuilds. Rules are turned into parameterized SQL from a whitelist of fields. A manual entry whose file is missing is hidden and counted as "missing", and returns when the file does. Export writes an M3U8 file to a place the user picks; the backend refuses to write inside the library folder.
 - **Play stats:** `stats.rs` counts a play after 50% of the track or 4 minutes of actual listening (whichever comes first; seeking ahead earns no credit) and a skip when the user moves on (next, or starting another list) before that point; letting a track end is never a skip. A monitor thread feeds it the player state four times a second and updates `play_count`, `skip_count` and `last_played`.
-- **Folder watching:** after a scan the library folder is watched with notify (recursive). Changes to music files or folders are debounced (2 s of quiet, at most 30 s) into the existing incremental scan, so adds, changes and removes are picked up; a watcher overflow also triggers a rescan. User data is keyed by path, so a removed and re-added file keeps its rating and counts. Renaming or moving a file still looks like a remove plus an add.
-- **User data:** rating (0-100, 5 stars with half steps), favorite, play and skip counts, last played, first-seen date and four custom text fields live in a separate `user_data` table keyed by path. Rescans and index rebuilds never delete it, and a file's tag rating only seeds the rating once on first import. Ratings are stored in the database only; TuneCraft does not write tags yet. Moving a file loses its user data until path relinking exists.
+- **Folder watching:** after a scan the library folder is watched with notify (recursive). Changes to music files or folders are debounced (2 s of quiet, at most 30 s) into the existing incremental scan, so adds, changes and removes are picked up; a watcher overflow also triggers a rescan. User data is keyed by path, so a removed and re-added file keeps its rating and counts. Renaming or moving a file looks like a remove plus an add; see "Moved-file tracking" below.
+- **User data:** rating (0-100, 5 stars with half steps), favorite, play and skip counts, last played, first-seen date and four custom text fields live in a separate `user_data` table keyed by path. Rescans and index rebuilds never delete it, and a file's tag rating only seeds the rating once on first import. Ratings are stored in the database only; TuneCraft does not write tags yet. A moved or renamed file gets its user data back through the audio hash (next item).
+- **Moved-file tracking:** `hash.rs` computes a BLAKE3 hash (128 bits kept) over a file's demuxed audio packets (symphonia reads the container; tag blocks of every kind are skipped, nothing is decoded). Tag edits, renames and moves do not change it. CAF, MKA, MKV and WebM have no demuxer here and hash the whole file. Files are only opened for reading. Hashes live in `audio_hash` (path, mtime, size, hash; a NULL hash marks a file that is not readable audio and is not retried until it changes). A background pass on 2 low-priority threads hashes whatever lacks a current hash, in batches of 64 saved as it goes, so it is resumable; it pauses while a scan runs and starts after every scan, so watcher-triggered rescans relink within seconds. When a file leaves the index its `user_data` row is kept and marked `orphaned_at`. When a new path's hash matches an orphan, the history (rating, favorite, counts, last played, custom fields, earliest date added) moves to the new path and playlist entries are repointed; when it matches a file that still exists (a duplicate), the new copy gets a copy of the history and does not join playlists. Only files first seen after this feature existed inherit anything, and only on their first hash (`inherit_ok`), so an existing library's ratings are never rewritten. Every relink is in `relink_log`. Orphans are removed only by the explicit `purge_orphans` command (optionally only those older than N days); they are never purged automatically. A file that comes back at the same path simply clears its orphan mark.
 - **Settings:** output device and library folder are saved in settings.json in the app data directory.
 - **Known gaps:** CAF, MKA, MKV and WebM are indexed by file name only (lofty cannot read their tags); one library folder; no playlist import, drag-and-drop reordering or play queue yet.
 
@@ -64,7 +66,7 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 | Path | Purpose |
 |---|---|
 | `src/` | React + TypeScript UI |
-| `src-tauri/src/` | Rust core (`audio`, `library`, `db`, `art`, `stats`, `watch`, `tags`) |
+| `src-tauri/src/` | Rust core (`audio`, `library`, `db`, `art`, `hash`, `stats`, `watch`, `tags`) |
 | `src-tauri/examples/` | Headless programs: `devices` lists output devices, `gapless` plays files back to back and logs the join |
 | `docs/research/` | Feature catalog, user-feedback research, original plan |
 | `.github/workflows/` | CI: build and test on Windows, macOS, Linux |
@@ -76,6 +78,7 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 - Later: musicbrainz_rs, rusty_chromaprint, biquad
 
 Licenses are tracked in [docs/research/plan.md](research/plan.md) section 4. Add `cargo-deny` and a generated third-party license file during repo hardening.
+
 
 
 
