@@ -24,6 +24,8 @@ pub struct AudioDevice {
     pub name: String,
     /// True when this is the operating system's default output device.
     pub is_default: bool,
+    /// True when the name looks like an HDMI / DisplayPort / monitor output.
+    pub is_hdmi: bool,
 }
 
 /// True when a device name looks like an HDMI / DisplayPort / monitor output.
@@ -65,9 +67,67 @@ pub fn list_output_devices() -> Result<Vec<AudioDevice>, String> {
         .map(|d| {
             let name = device_name(&d);
             let is_default = default_name.as_deref() == Some(name.as_str());
-            AudioDevice { name, is_default }
+            let is_hdmi = is_hdmi_like(&name);
+            AudioDevice {
+                name,
+                is_default,
+                is_hdmi,
+            }
         })
         .collect())
+}
+
+/// Which output to open, and a notice for the user when it is not the one they asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub device: String,
+    pub notice: Option<String>,
+}
+
+/// Picks the output device to open. The saved choice wins when it is connected. Otherwise (it is
+/// missing, or "system default" was chosen) this falls back to the system default output, unless
+/// that looks like HDMI / a monitor, and then to the first output that does not. The saved choice
+/// itself is never changed here, so it applies again when the device returns.
+pub fn resolve_device(saved: Option<&str>, devices: &[AudioDevice]) -> Result<Resolved, String> {
+    let allowed = |d: &&AudioDevice| !is_hdmi_like(&d.name);
+    let fallback = || {
+        devices
+            .iter()
+            .filter(allowed)
+            .find(|d| d.is_default)
+            .or_else(|| devices.iter().find(allowed))
+            .ok_or("no usable audio output found (HDMI and display outputs are never chosen automatically)")
+    };
+    let resolved = |device: &str, notice: Option<String>| Resolved {
+        device: device.to_string(),
+        notice,
+    };
+    match saved {
+        Some(name) if devices.iter().any(|d| d.name == name) => Ok(resolved(name, None)),
+        Some(name) => {
+            let fallback = fallback()?;
+            Ok(resolved(
+                &fallback.name,
+                Some(format!(
+                    "The saved audio output \"{name}\" is not connected. Using \"{}\" for now; your choice is kept for when it returns.",
+                    fallback.name
+                )),
+            ))
+        }
+        None => match devices.iter().find(|d| d.is_default) {
+            Some(d) if is_hdmi_like(&d.name) => {
+                let fallback = fallback()?;
+                Ok(resolved(
+                    &fallback.name,
+                    Some(format!(
+                        "The system default output \"{}\" looks like an HDMI or display output, so TuneCraft is using \"{}\" instead.",
+                        d.name, fallback.name
+                    )),
+                ))
+            }
+            _ => Ok(resolved(&fallback()?.name, None)),
+        },
+    }
 }
 
 pub(crate) fn device_name(device: &cpal::Device) -> String {
@@ -87,6 +147,89 @@ mod tests {
         assert!(is_hdmi_like("LG ULTRAGEAR (NVIDIA High Definition Audio)"));
         assert!(is_hdmi_like("HDMI Output"));
         assert!(!is_hdmi_like("Speakers (Realtek(R) Audio)"));
+    }
+
+    fn dev(name: &str, is_default: bool) -> AudioDevice {
+        AudioDevice {
+            name: name.into(),
+            is_default,
+            is_hdmi: is_hdmi_like(name),
+        }
+    }
+
+    #[test]
+    fn saved_device_is_used_when_connected_even_if_not_the_default() {
+        let devices = [dev("Speakers", true), dev("USB DAC", false)];
+        let r = resolve_device(Some("USB DAC"), &devices).unwrap();
+        assert_eq!(
+            r,
+            Resolved {
+                device: "USB DAC".into(),
+                notice: None
+            }
+        );
+    }
+
+    #[test]
+    fn missing_saved_device_falls_back_with_a_notice_and_keeps_the_choice() {
+        let devices = [
+            dev("HDMI Output", true),
+            dev("Speakers", false),
+            dev("Headset", false),
+        ];
+        let r = resolve_device(Some("USB DAC"), &devices).unwrap();
+        assert_eq!(
+            r.device, "Speakers",
+            "the default is HDMI, so the first allowed device"
+        );
+        let notice = r.notice.unwrap();
+        assert!(
+            notice.contains("USB DAC") && notice.contains("Speakers") && notice.contains("kept")
+        );
+
+        // When the default is fine, the default wins over earlier devices.
+        let devices = [dev("Headset", false), dev("Speakers", true)];
+        assert_eq!(
+            resolve_device(Some("USB DAC"), &devices).unwrap().device,
+            "Speakers"
+        );
+    }
+
+    #[test]
+    fn system_default_that_is_hdmi_is_replaced_and_explained() {
+        let devices = [
+            dev("3 - 2757 (AMD High Definition Audio Device)", true),
+            dev("Speakers", false),
+        ];
+        let r = resolve_device(None, &devices).unwrap();
+        assert_eq!(r.device, "Speakers");
+        assert!(r.notice.unwrap().contains("HDMI"));
+        let devices = [dev("Speakers", true), dev("HDMI Output", false)];
+        assert_eq!(
+            resolve_device(None, &devices).unwrap(),
+            Resolved {
+                device: "Speakers".into(),
+                notice: None
+            }
+        );
+    }
+
+    #[test]
+    fn no_allowed_output_is_an_error_never_hdmi() {
+        let devices = [
+            dev("HDMI Output", true),
+            dev("LG ULTRAGEAR (NVIDIA High Definition Audio)", false),
+        ];
+        assert!(resolve_device(None, &devices).is_err());
+        assert!(resolve_device(Some("gone"), &devices).is_err());
+        assert!(resolve_device(None, &[]).is_err());
+        // An explicit choice of a connected HDMI device is still the user's call.
+        assert_eq!(
+            resolve_device(Some("HDMI Output"), &[dev("HDMI Output", true)])
+                .unwrap()
+                .device,
+            "HDMI Output"
+        );
     }
 
     /// Proves the cpal audio stack links and can be queried. Passes with zero devices (CI).

@@ -1,202 +1,73 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { AlbumGrid } from "./AlbumGrid";
+import { SmartEditor } from "./SmartEditor";
+import { TrackTable, clock } from "./TrackTable";
+import type {
+  AlbumRow,
+  AppInfo,
+  AudioDevice,
+  PlayerStatus,
+  PlaylistInfo,
+  ScanProgress,
+  ScanSummary,
+  Settings,
+  SmartRules,
+  Source,
+} from "./types";
 import "./App.css";
 
-interface AudioDevice {
-  name: string;
-  isDefault: boolean;
-}
-interface Settings {
-  audioDevice: string | null;
-  libraryFolder: string | null;
-}
-interface Track {
-  id: number;
-  path: string;
-  title: string | null;
-  artist: string | null;
-  albumArtist: string | null;
-  album: string | null;
-  genre: string | null;
-  composer: string | null;
-  comment: string | null;
-  grouping: string | null;
-  year: number | null;
-  trackNo: number | null;
-  discNo: number | null;
-  bpm: number | null;
-  durationMs: number | null;
-  bitrate: number | null;
-  sampleRate: number | null;
-  bitDepth: number | null;
-  channels: number | null;
-  codec: string | null;
-  size: number;
-  mtime: number;
-  rating: number | null;
-  favorite: boolean;
-  playCount: number;
-  skipCount: number;
-  lastPlayed: number | null;
-  custom1: string | null;
-  custom2: string | null;
-  custom3: string | null;
-  custom4: string | null;
-  dateAdded: number | null;
-}
-interface PlayerStatus {
-  state: "stopped" | "playing" | "paused";
-  path: string | null;
-  positionSecs: number;
-  durationSecs: number | null;
-}
-interface ScanProgress {
-  phase: string;
-  done: number;
-  total: number;
-}
-interface ScanSummary {
-  filesFound: number;
-  added: number;
-  updated: number;
-  removed: number;
-  failed: number;
-  elapsedMs: number;
-}
-interface SortKey {
-  key: string;
-  desc: boolean;
-}
+type View =
+  | { kind: "songs" }
+  | { kind: "albums" }
+  | { kind: "album"; albumArtist: string; album: string; year: number | null }
+  | { kind: "playlist"; id: number };
 
-type Kind = "text" | "num" | "time" | "date" | "size" | "stars" | "heart" | "custom";
-interface Col {
-  key: string; // also the sort key understood by Rust
-  label: string;
-  field: keyof Track;
-  kind: Kind;
-  width: string;
-}
-
-const COLS: Col[] = [
-  { key: "title", label: "Title", field: "title", kind: "text", width: "minmax(80px,2fr)" },
-  { key: "artist", label: "Artist", field: "artist", kind: "text", width: "minmax(80px,1.5fr)" },
-  { key: "album_artist", label: "Album Artist", field: "albumArtist", kind: "text", width: "minmax(80px,1.2fr)" },
-  { key: "album", label: "Album", field: "album", kind: "text", width: "minmax(80px,1.5fr)" },
-  { key: "genre", label: "Genre", field: "genre", kind: "text", width: "minmax(60px,1fr)" },
-  { key: "composer", label: "Composer", field: "composer", kind: "text", width: "minmax(60px,1fr)" },
-  { key: "grouping", label: "Grouping", field: "grouping", kind: "text", width: "minmax(60px,1fr)" },
-  { key: "comment", label: "Comment", field: "comment", kind: "text", width: "minmax(60px,1fr)" },
-  { key: "year", label: "Year", field: "year", kind: "num", width: "56px" },
-  { key: "track_no", label: "Track", field: "trackNo", kind: "num", width: "52px" },
-  { key: "disc_no", label: "Disc", field: "discNo", kind: "num", width: "48px" },
-  { key: "bpm", label: "BPM", field: "bpm", kind: "num", width: "52px" },
-  { key: "duration", label: "Time", field: "durationMs", kind: "time", width: "60px" },
-  { key: "rating", label: "Rating", field: "rating", kind: "stars", width: "96px" },
-  { key: "favorite", label: "♥", field: "favorite", kind: "heart", width: "36px" },
-  { key: "play_count", label: "Plays", field: "playCount", kind: "num", width: "52px" },
-  { key: "skip_count", label: "Skips", field: "skipCount", kind: "num", width: "52px" },
-  { key: "last_played", label: "Last Played", field: "lastPlayed", kind: "date", width: "92px" },
-  { key: "date_added", label: "Date Added", field: "dateAdded", kind: "date", width: "92px" },
-  { key: "mtime", label: "Modified", field: "mtime", kind: "date", width: "92px" },
-  { key: "codec", label: "Kind", field: "codec", kind: "text", width: "64px" },
-  { key: "bitrate", label: "Bitrate", field: "bitrate", kind: "num", width: "60px" },
-  { key: "sample_rate", label: "Sample Rate", field: "sampleRate", kind: "num", width: "84px" },
-  { key: "bit_depth", label: "Bit Depth", field: "bitDepth", kind: "num", width: "70px" },
-  { key: "channels", label: "Channels", field: "channels", kind: "num", width: "70px" },
-  { key: "size", label: "Size", field: "size", kind: "size", width: "70px" },
-  { key: "custom1", label: "Custom 1", field: "custom1", kind: "custom", width: "minmax(60px,1fr)" },
-  { key: "custom2", label: "Custom 2", field: "custom2", kind: "custom", width: "minmax(60px,1fr)" },
-  { key: "custom3", label: "Custom 3", field: "custom3", kind: "custom", width: "minmax(60px,1fr)" },
-  { key: "custom4", label: "Custom 4", field: "custom4", kind: "custom", width: "minmax(60px,1fr)" },
-  { key: "path", label: "Location", field: "path", kind: "text", width: "minmax(80px,2fr)" },
+const ALBUM_SORTS: [string, string][] = [
+  ["artist", "Artist"],
+  ["album", "Album"],
+  ["year", "Year"],
+  ["recent", "Recently added"],
 ];
-const DEFAULT_COLUMNS = ["title", "artist", "album", "duration", "genre", "rating", "favorite"];
-const DEFAULT_SORTS: SortKey[] = [{ key: "artist", desc: false }];
-
-const ROW_H = 24;
-const PAGE = 200;
-
-const clock = (s: number) => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
-
-// Settings that only matter to the UI are kept in the webview's local storage.
-function load<T>(name: string, fallback: T, valid: (v: unknown) => boolean): T {
-  try {
-    const v = JSON.parse(localStorage.getItem(name) ?? "null");
-    return valid(v) ? (v as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-const colKeys = new Set(COLS.map((c) => c.key));
-
-function Stars({ value, onChange }: { value: number | null; onChange: (v: number | null) => void }) {
-  const v = value ?? 0;
-  const pick = (i: number, e: React.MouseEvent<HTMLSpanElement>) => {
-    e.stopPropagation();
-    const r = e.currentTarget.getBoundingClientRect();
-    const half = e.clientX - r.left < r.width / 2;
-    const next = i * 20 - (half ? 10 : 0);
-    onChange(next === v ? null : next);
-  };
-  return (
-    <span className="stars" onDoubleClick={(e) => e.stopPropagation()}>
-      {[1, 2, 3, 4, 5].map((i) => (
-        <span
-          key={i}
-          className={"star " + (v >= i * 20 ? "full" : v >= i * 20 - 10 ? "half" : "empty")}
-          onClick={(e) => pick(i, e)}
-        >
-          ★
-        </span>
-      ))}
-    </span>
-  );
-}
 
 function App() {
   const [settings, setSettings] = useState<Settings>({ audioDevice: null, libraryFolder: null });
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
-  const [columns, setColumns] = useState<string[]>(() =>
-    load("tc.columns", DEFAULT_COLUMNS, (v) => Array.isArray(v) && v.length > 0 && v.every((k) => colKeys.has(k))),
-  );
-  const [sorts, setSorts] = useState<SortKey[]>(() =>
-    load("tc.sorts", DEFAULT_SORTS, (v) => Array.isArray(v) && v.length > 0 && v.every((s) => colKeys.has(s?.key))),
-  );
-  const [count, setCount] = useState(0);
+  const [view, setView] = useState<View>({ kind: "songs" });
+  const [albumSort, setAlbumSort] = useState(() => localStorage.getItem("tc.albumSort") ?? "artist");
+  const [playlists, setPlaylists] = useState<PlaylistInfo[]>([]);
   const [reloadTick, setReloadTick] = useState(0);
-  const [, setPageTick] = useState(0);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<PlayerStatus | null>(null);
-  const [editing, setEditing] = useState<{ path: string; slot: number; text: string } | null>(null);
-
-  const pages = useRef(new Map<number, Track[]>());
-  const pending = useRef(new Set<number>());
-  const gen = useRef(0);
-  const scroller = useRef<HTMLDivElement>(null);
+  const [info, setInfo] = useState<AppInfo>({ audioNotice: null, watching: false });
+  const [renaming, setRenaming] = useState(false);
+  const [editingRules, setEditingRules] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const viewKey = useRef("");
 
   const fail = (e: unknown) => setError(String(e));
   const run = (cmd: string, args?: Record<string, unknown>) =>
     invoke(cmd, args).then(() => setError(null)).catch(fail);
-  const sortsKey = JSON.stringify(sorts);
-  const shown = columns.map((k) => COLS.find((c) => c.key === k)!).filter(Boolean);
-  const template = shown.map((c) => c.width).join(" ");
+  const refreshPlaylists = () => invoke<PlaylistInfo[]>("playlists").then(setPlaylists).catch(fail);
 
-  useEffect(() => localStorage.setItem("tc.columns", JSON.stringify(columns)), [columns]);
-  useEffect(() => localStorage.setItem("tc.sorts", sortsKey), [sortsKey]);
+  useEffect(() => localStorage.setItem("tc.albumSort", albumSort), [albumSort]);
 
   useEffect(() => {
     invoke<Settings>("get_settings").then(setSettings).catch(fail);
     invoke<AudioDevice[]>("audio_devices").then(setDevices).catch(fail);
+    refreshPlaylists();
     const poll = () => invoke<PlayerStatus>("status").then(setStatus).catch(() => {});
+    const pollInfo = () => invoke<AppInfo>("app_info").then(setInfo).catch(() => {});
     poll();
+    pollInfo();
     const timer = setInterval(poll, 500);
+    const infoTimer = setInterval(pollInfo, 2000);
     const unlisten = [
       listen<ScanProgress>("scan-progress", (e) => setProgress(e.payload)),
       listen<ScanSummary>("scan-done", (e) => {
@@ -207,6 +78,7 @@ function App() {
             s.removed + " removed, " + s.failed + " unreadable (" + (s.elapsedMs / 1000).toFixed(1) + " s)",
         );
         setReloadTick((t) => t + 1);
+        refreshPlaylists();
       }),
       listen<string>("scan-error", (e) => {
         setProgress(null);
@@ -215,8 +87,10 @@ function App() {
     ];
     return () => {
       clearInterval(timer);
+      clearInterval(infoTimer);
       unlisten.forEach((u) => u.then((f) => f()));
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -224,43 +98,13 @@ function App() {
     return () => clearTimeout(t);
   }, [searchInput]);
 
-  // New query, sort or finished scan: drop cached pages and recount.
-  useEffect(() => {
-    gen.current += 1;
-    const g = gen.current;
-    pages.current.clear();
-    pending.current.clear();
-    invoke<number>("track_count", { search })
-      .then((n) => g === gen.current && setCount(n))
-      .catch(fail);
-  }, [search, sortsKey, reloadTick]);
-
-  const virt = useVirtualizer({
-    count,
-    getScrollElement: () => scroller.current,
-    estimateSize: () => ROW_H,
-    overscan: 20,
-  });
-  const items = virt.getVirtualItems();
-  const first = items.length ? items[0].index : 0;
-  const last = items.length ? items[items.length - 1].index : 0;
-
-  useEffect(() => {
-    if (count === 0) return;
-    const g = gen.current;
-    for (let p = Math.floor(first / PAGE); p <= Math.floor(last / PAGE); p++) {
-      if (pages.current.has(p) || pending.current.has(p)) continue;
-      pending.current.add(p);
-      invoke<Track[]>("track_page", { search, sorts, offset: p * PAGE, limit: PAGE })
-        .then((rows) => {
-          if (g !== gen.current) return;
-          pages.current.set(p, rows);
-          pending.current.delete(p);
-          setPageTick((t) => t + 1);
-        })
-        .catch(fail);
-    }
-  }, [first, last, count, search, sortsKey]);
+  // Leaving a playlist or album resets its transient UI state.
+  const goto = (v: View) => {
+    setView(v);
+    setRenaming(false);
+    setEditingRules(false);
+    setConfirmDelete(false);
+  };
 
   const chooseFolder = async () => {
     const picked = await open({ directory: true, multiple: false, defaultPath: settings.libraryFolder ?? undefined });
@@ -281,102 +125,100 @@ function App() {
       .then(() => {
         setSettings({ ...settings, audioDevice: value });
         setError(null);
+        setInfo({ ...info, audioNotice: null });
       })
       .catch(fail);
   };
 
-  // Click sorts by one column; shift-click adds it as another sort key (or flips it).
-  const sortBy = (key: string, shift: boolean) => {
-    const i = sorts.findIndex((s) => s.key === key);
-    if (shift) {
-      setSorts(i >= 0 ? sorts.map((s, j) => (j === i ? { ...s, desc: !s.desc } : s)) : [...sorts, { key, desc: false }]);
-    } else if (sorts.length === 1 && i === 0) {
-      setSorts([{ key, desc: !sorts[0].desc }]);
-    } else {
-      setSorts([{ key, desc: false }]);
+  const newPlaylist = async (smart: boolean) => {
+    try {
+      const rules: SmartRules | null = smart
+        ? { matchAny: false, rules: [{ field: "favorite", op: "is", value: true }], sorts: [], limit: null }
+        : null;
+      const id = await invoke<number>("playlist_create", { name: smart ? "New smart playlist" : "New playlist", rules });
+      await refreshPlaylists();
+      goto({ kind: "playlist", id });
+      setRenaming(true);
+      setEditingRules(smart);
+    } catch (e) {
+      fail(e);
     }
   };
-  const toggleColumn = (key: string) =>
-    setColumns(columns.includes(key) ? columns.filter((k) => k !== key) : [...columns, key]);
-
-  // Optimistic edit of a cached row, then save it.
-  const edit = (t: Track, patch: Partial<Track>, cmd: string, args: Record<string, unknown>) => {
-    Object.assign(t, patch);
-    setPageTick((n) => n + 1);
-    run(cmd, { path: t.path, ...args });
-  };
-  const commitCustom = (t: Track | undefined) => {
-    if (editing && t) {
-      const value = editing.text.trim() === "" ? null : editing.text.trim();
-      edit(t, { [("custom" + editing.slot) as keyof Track]: value } as Partial<Track>, "set_custom", { slot: editing.slot, value });
-    }
-    setEditing(null);
-  };
-
-  const cell = (c: Col, t: Track | undefined) => {
-    if (!t) return null;
-    const v = t[c.field];
-    switch (c.kind) {
-      case "stars":
-        return <Stars value={t.rating} onChange={(r) => edit(t, { rating: r }, "set_rating", { rating: r })} />;
-      case "heart":
-        return (
-          <span
-            className={"heart" + (t.favorite ? " on" : "")}
-            onClick={(e) => {
-              e.stopPropagation();
-              edit(t, { favorite: !t.favorite }, "set_favorite", { favorite: !t.favorite });
-            }}
-            onDoubleClick={(e) => e.stopPropagation()}
-          >
-            {t.favorite ? "♥" : "♡"}
-          </span>
-        );
-      case "time":
-        return v != null ? clock(Number(v) / 1000) : "";
-      case "date":
-        return v ? new Date(Number(v)).toISOString().slice(0, 10) : "";
-      case "size":
-        return (Number(v) / 1048576).toFixed(1) + " MB";
-      case "num":
-        return v ?? "";
-      case "custom": {
-        const slot = Number(c.key.slice(-1));
-        if (editing && editing.path === t.path && editing.slot === slot) {
-          return (
-            <input
-              autoFocus
-              className="inline"
-              value={editing.text}
-              onChange={(e) => setEditing({ ...editing, text: e.target.value })}
-              onBlur={() => commitCustom(t)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") commitCustom(t);
-                if (e.key === "Escape") setEditing(null);
-              }}
-              onDoubleClick={(e) => e.stopPropagation()}
-            />
-          );
-        }
-        return (
-          <span
-            className="editable"
-            title="Click to edit"
-            onClick={(e) => {
-              e.stopPropagation();
-              setEditing({ path: t.path, slot, text: String(v ?? "") });
-            }}
-          >
-            {v ?? "\u00a0"}
-          </span>
-        );
+  const addTo = async (id: number, what: { paths: string[] } | { source: Source }) => {
+    try {
+      let n: number;
+      if ("paths" in what) {
+        await invoke("playlist_add", { id, paths: what.paths });
+        n = what.paths.length;
+      } else {
+        n = await invoke<number>("playlist_add_source", { id, source: what.source });
       }
-      default:
-        return v ?? "";
+      const name = playlists.find((p) => p.id === id)?.name ?? "playlist";
+      setMessage("Added " + n + (n === 1 ? " song" : " songs") + " to " + name);
+      setError(null);
+      refreshPlaylists();
+      if (view.kind === "playlist" && view.id === id) setReloadTick((t) => t + 1);
+    } catch (e) {
+      fail(e);
     }
+  };
+
+  const current = view.kind === "playlist" ? playlists.find((p) => p.id === view.id) : undefined;
+  const base: Source =
+    view.kind === "album"
+      ? { kind: "album", albumArtist: view.albumArtist, album: view.album }
+      : view.kind === "playlist"
+        ? { kind: "playlist", id: view.id }
+        : { kind: "library", search, sorts: [] };
+  const tableKey = view.kind === "songs" ? "songs" : view.kind === "album" ? "album:" + view.albumArtist + "/" + view.album : "playlist:" + (view as { id: number }).id;
+  viewKey.current = tableKey;
+
+  const exportPlaylist = async () => {
+    if (!current) return;
+    const dest = await save({ defaultPath: current.name + ".m3u8", filters: [{ name: "M3U8 playlist", extensions: ["m3u8"] }] });
+    if (typeof dest === "string") {
+      invoke<string>("playlist_export", { id: current.id, dest })
+        .then((p) => {
+          setMessage("Exported to " + p);
+          setError(null);
+        })
+        .catch(fail);
+    }
+  };
+  const rename = (name: string) => {
+    setRenaming(false);
+    if (current && name.trim() !== "" && name !== current.name) {
+      invoke("playlist_rename", { id: current.id, name }).then(refreshPlaylists).catch(fail);
+    }
+  };
+  const deletePlaylist = () => {
+    if (!current) return;
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      return;
+    }
+    invoke("playlist_delete", { id: current.id })
+      .then(() => {
+        refreshPlaylists();
+        goto({ kind: "songs" });
+      })
+      .catch(fail);
+  };
+  const saveRules = (rules: SmartRules) => {
+    if (!current) return;
+    invoke("playlist_set_rules", { id: current.id, rules })
+      .then(() => {
+        setEditingRules(false);
+        setError(null);
+        refreshPlaylists();
+        setReloadTick((t) => t + 1);
+      })
+      .catch(fail);
   };
 
   const pct = progress && progress.total > 0 ? (100 * progress.done) / progress.total : 0;
+  const savedMissing = settings.audioDevice !== null && !devices.some((d) => d.name === settings.audioDevice);
+  const navClass = (active: boolean) => "nav" + (active ? " active" : "");
 
   return (
     <div className="app">
@@ -385,32 +227,23 @@ function App() {
         <span className="folder" title={settings.libraryFolder ?? ""}>
           {settings.libraryFolder ?? "No library folder chosen"}
         </span>
+        {info.watching && <span className="watching" title="New, changed and removed files are picked up automatically">● watching</span>}
         <button onClick={scan} disabled={!settings.libraryFolder || progress !== null}>
           Scan
         </button>
         <input className="search" type="search" placeholder="Search" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} />
-        <details className="chooser">
-          <summary>Columns</summary>
-          <div className="menu">
-            {COLS.map((c) => (
-              <label key={c.key}>
-                <input type="checkbox" checked={columns.includes(c.key)} onChange={() => toggleColumn(c.key)} />
-                {c.label}
-              </label>
-            ))}
-          </div>
-        </details>
         <select value={settings.audioDevice ?? ""} onChange={(e) => chooseDevice(e.target.value)}>
           <option value="">Default output</option>
+          {savedMissing && <option value={settings.audioDevice ?? ""}>{settings.audioDevice + " (not connected)"}</option>}
           {devices.map((d) => (
             <option key={d.name} value={d.name}>
-              {d.name}
+              {(d.isHdmi ? "⚠ " : "") + d.name + (d.isHdmi ? " (HDMI / display)" : "")}
             </option>
           ))}
         </select>
       </header>
 
-      {(progress || message || error) && (
+      {(progress || message || error || info.audioNotice) && (
         <div className="notice">
           {progress && (
             <>
@@ -421,51 +254,122 @@ function App() {
             </>
           )}
           {!progress && message}
+          {info.audioNotice && <span className="warn"> {info.audioNotice}</span>}
           {error && <span className="error"> {error}</span>}
         </div>
       )}
 
-      <div className="head row" style={{ gridTemplateColumns: template }} title="Click to sort; shift-click to add a sort column">
-        {shown.map((c) => {
-          const i = sorts.findIndex((s) => s.key === c.key);
-          return (
-            <div key={c.key} className="cell sortable" onClick={(e) => sortBy(c.key, e.shiftKey)}>
-              {c.label}
-              {i >= 0 && (sorts[i].desc ? " ▼" : " ▲") + (sorts.length > 1 ? i + 1 : "")}
-            </div>
-          );
-        })}
-      </div>
-      <div className="table" ref={scroller}>
-        <div style={{ height: virt.getTotalSize(), position: "relative" }}>
-          {items.map((v) => {
-            const t = pages.current.get(Math.floor(v.index / PAGE))?.[v.index % PAGE];
-            const playing = t !== undefined && t.path === status?.path;
-            return (
-              <div
-                key={v.key}
-                className={"row body" + (playing ? " playing" : "")}
-                style={{
-                  gridTemplateColumns: template,
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  height: ROW_H,
-                  transform: "translateY(" + v.start + "px)",
-                }}
-                onDoubleClick={() => run("play_from", { search, sorts, offset: v.index })}
-              >
-                {shown.map((c) => (
-                  <div key={c.key} className={"cell " + c.kind}>
-                    {cell(c, t)}
-                  </div>
-                ))}
+      <div className="main">
+        <nav className="side">
+          <button className={navClass(view.kind === "songs")} onClick={() => goto({ kind: "songs" })}>
+            Songs
+          </button>
+          <button className={navClass(view.kind === "albums" || view.kind === "album")} onClick={() => goto({ kind: "albums" })}>
+            Albums
+          </button>
+          <div className="sidehead">
+            <span>Playlists</span>
+            <button onClick={() => newPlaylist(false)} title="New playlist">
+              +
+            </button>
+            <button onClick={() => newPlaylist(true)} title="New smart playlist">
+              ✦+
+            </button>
+          </div>
+          {playlists.map((p) => (
+            <button key={p.id} className={navClass(view.kind === "playlist" && view.id === p.id)} onClick={() => goto({ kind: "playlist", id: p.id })}>
+              <span className="pname">{(p.smart ? "✦ " : "♫ ") + p.name}</span>
+              <span className="n">{p.tracks}</span>
+            </button>
+          ))}
+        </nav>
+
+        <section className="content">
+          {view.kind === "albums" && (
+            <>
+              <div className="viewbar">
+                <h2>Albums</h2>
+                <label>
+                  Sort{" "}
+                  <select value={albumSort} onChange={(e) => setAlbumSort(e.target.value)}>
+                    {ALBUM_SORTS.map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
-            );
-          })}
-        </div>
-        {count === 0 && <p className="empty">{search ? "No matches." : "No songs yet. Choose a folder and scan."}</p>}
+              <AlbumGrid
+                search={search}
+                sort={albumSort}
+                reloadTick={reloadTick}
+                onError={fail}
+                onOpen={(a: AlbumRow) => goto({ kind: "album", albumArtist: a.albumArtist, album: a.album, year: a.year })}
+              />
+            </>
+          )}
+
+          {view.kind === "album" && (
+            <div className="viewbar">
+              <button onClick={() => goto({ kind: "albums" })}>← Albums</button>
+              <h2>{view.album}</h2>
+              <span className="meta">{(view.albumArtist || "Unknown Artist") + (view.year ? " · " + view.year : "")}</span>
+              <button onClick={() => run("source_play", { source: base, offset: 0 })}>▶ Play album</button>
+            </div>
+          )}
+
+          {view.kind === "playlist" && current && (
+            <>
+              <div className="viewbar">
+                {renaming ? (
+                  <input
+                    className="rename"
+                    autoFocus
+                    defaultValue={current.name}
+                    onBlur={(e) => rename(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") rename(e.currentTarget.value);
+                      if (e.key === "Escape") setRenaming(false);
+                    }}
+                  />
+                ) : (
+                  <h2 onClick={() => setRenaming(true)} title="Click to rename">
+                    {current.name}
+                  </h2>
+                )}
+                <span className="meta">
+                  {(current.smart ? "Smart playlist · " : "") + current.tracks + " songs" + (current.missing > 0 ? " · " + current.missing + " missing" : "")}
+                </span>
+                <button onClick={() => run("source_play", { source: base, offset: 0 })} disabled={current.tracks === 0}>
+                  ▶ Play
+                </button>
+                <button onClick={exportPlaylist}>Export M3U8…</button>
+                {current.smart && <button onClick={() => setEditingRules(!editingRules)}>{editingRules ? "Hide rules" : "Edit rules"}</button>}
+                <button className={confirmDelete ? "danger" : ""} onClick={deletePlaylist} onBlur={() => setConfirmDelete(false)}>
+                  {confirmDelete ? "Click again to delete" : "Delete"}
+                </button>
+              </div>
+              {current.smart && editingRules && current.rules && (
+                <SmartEditor initial={current.rules} onSave={saveRules} onCancel={() => setEditingRules(false)} />
+              )}
+            </>
+          )}
+
+          {(view.kind === "songs" || view.kind === "album" || (view.kind === "playlist" && current)) && (
+            <TrackTable
+              key={tableKey}
+              base={base}
+              reloadTick={reloadTick}
+              status={status}
+              playlists={playlists}
+              manualId={view.kind === "playlist" && current && !current.smart ? current.id : null}
+              onAdd={addTo}
+              onChanged={refreshPlaylists}
+              onError={fail}
+            />
+          )}
+        </section>
       </div>
 
       <footer className="player">
@@ -473,7 +377,6 @@ function App() {
         <button onClick={() => run("resume")}>Resume</button>
         <button onClick={() => run("next")}>Next</button>
         <button onClick={() => run("stop")}>Stop</button>
-        <span className="count">{count} songs</span>
         <span className="now">
           {status && status.state !== "stopped" && status.path
             ? status.state + ": " + status.path.split(/[\\/]/).pop()

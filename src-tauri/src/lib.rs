@@ -1,27 +1,38 @@
 //! TuneCraft core library.
 //!
-//! The Tauri shell in [`run`] wires the Rust core to the UI. Modules:
-//! - [`audio`]: gapless playback engine and output devices
-//! - [`library`]: folder scanning (lofty tags, incremental, parallel)
-//! - [`db`]: SQLite track index with full-text search and migrations
-//! - [`settings`]: small JSON settings in the app data directory
-//! - [`tags`]: tag and cover-art writing with plan + undo (stub)
+//! The Tauri shell in [run] wires the Rust core to the UI. All behavior lives in the modules
+//! below and in the command functions here, which are thin: a front end (the webview now, a
+//! local API later) only calls commands and never touches playback or the library directly.
+//! - [audio]: gapless playback engine, output devices and device fallback
+//! - [library]: folder scanning (lofty tags, incremental, parallel)
+//! - [db]: SQLite track index, user data, albums, playlists, full-text search, migrations
+//! - [art]: album cover art and the thumbnail cache
+//! - [stats]: play and skip counting
+//! - [watch]: folder watching that triggers incremental rescans
+//! - [settings]: small JSON settings in the app data directory
+//! - [tags]: tag and cover-art writing with plan + undo (stub)
 
+pub mod art;
 pub mod audio;
 pub mod db;
 pub mod library;
 pub mod settings;
+pub mod stats;
 pub mod tags;
+pub mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
 use audio::{Engine, Status};
-use db::{Db, SortKey, TrackRow};
+use db::{AlbumRow, Db, PlaylistInfo, SmartRules, Source, TrackRow};
 use settings::Settings;
+use stats::{PlayTracker, Playing, StatEvent};
 
 /// Everything the commands share.
 struct App {
@@ -30,6 +41,10 @@ struct App {
     /// The playback engine, opened on first use so the app starts even without a sound card.
     player: Mutex<Option<Engine>>,
     scanning: AtomicBool,
+    tracker: Mutex<PlayTracker>,
+    watcher: Mutex<Option<watch::LibraryWatcher>>,
+    /// Why the audio output is not the one the user chose, if it is not.
+    audio_notice: Mutex<Option<String>>,
 }
 
 impl App {
@@ -39,19 +54,110 @@ impl App {
             .lock()
             .map_err(|_| "player lock poisoned".to_string())?;
         if slot.is_none() {
-            let device = self
+            let saved = self
                 .settings
                 .lock()
                 .map_err(|_| "settings lock poisoned")?
                 .audio_device
                 .clone();
-            *slot = Some(Engine::open(device.as_deref())?);
+            let devices = audio::list_output_devices()?;
+            let chosen = audio::resolve_device(saved.as_deref(), &devices)?;
+            *slot = Some(Engine::open(Some(&chosen.device))?);
+            if let Ok(mut notice) = self.audio_notice.lock() {
+                *notice = chosen.notice;
+            }
         }
         Ok(f(slot.as_ref().expect("engine was just created")))
     }
 
     fn db(&self) -> Result<Db, String> {
         Db::open(&self.data_dir.join("library.db"))
+    }
+
+    fn library_folder(&self) -> Option<String> {
+        self.settings.lock().ok()?.library_folder.clone()
+    }
+
+    fn apply_stats(&self, events: Vec<StatEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        let Ok(db) = self.db() else { return };
+        for event in events {
+            let _ = match event {
+                StatEvent::Played(path) => db.record_play(&path),
+                StatEvent::Skipped(path) => db.record_skip(&path),
+            };
+        }
+    }
+
+    /// Looks at the player once and counts plays. Called a few times a second by a monitor thread.
+    fn tick(&self) {
+        let status = match self.player.lock() {
+            Ok(slot) => slot.as_ref().map(Engine::status),
+            Err(_) => return,
+        };
+        let events = match (self.tracker.lock(), status) {
+            (Ok(mut tracker), Some(s)) if s.state != "stopped" && s.path.is_some() => {
+                let path = s.path.clone().unwrap_or_default();
+                tracker.observe(Some(Playing {
+                    index: s.index.unwrap_or(0),
+                    path: &path,
+                    playing: s.state == "playing",
+                    position: s.position_secs,
+                    duration: s.duration_secs,
+                }))
+            }
+            (Ok(mut tracker), _) => tracker.observe(None),
+            _ => return,
+        };
+        self.apply_stats(events);
+    }
+
+    /// The user is leaving the current track (next, or a new list): counts a skip if it is early.
+    fn note_user_skip(&self) {
+        self.tick();
+        let event = self.tracker.lock().ok().and_then(|mut t| t.user_skip());
+        self.apply_stats(event.into_iter().collect());
+    }
+
+    /// If the output device has gone away, stops playback and explains where the next play goes.
+    fn check_device(&self) {
+        let Ok(mut slot) = self.player.lock() else {
+            return;
+        };
+        let Some(engine) = slot.as_ref() else { return };
+        let devices = audio::list_output_devices();
+        let gone = engine.is_lost()
+            || devices
+                .as_ref()
+                .is_ok_and(|d| !d.iter().any(|x| x.name == engine.device_name()));
+        if !gone {
+            return;
+        }
+        let lost = engine.device_name().to_string();
+        *slot = None; // drops the engine, which stops playback and closes the device
+        drop(slot);
+        let saved = self
+            .settings
+            .lock()
+            .ok()
+            .and_then(|s| s.audio_device.clone());
+        let next = devices
+            .ok()
+            .and_then(|d| audio::resolve_device(saved.as_deref(), &d).ok());
+        let text = match next {
+            Some(r) => format!(
+                "The audio output \"{lost}\" is no longer available, so playback stopped. The next play uses \"{}\"; your saved choice is kept.",
+                r.device
+            ),
+            None => format!(
+                "The audio output \"{lost}\" is no longer available and no other usable output was found."
+            ),
+        };
+        if let Ok(mut notice) = self.audio_notice.lock() {
+            *notice = Some(text);
+        }
     }
 }
 
@@ -66,7 +172,24 @@ fn get_settings(app: State<App>) -> Settings {
     app.settings.lock().map(|s| s.clone()).unwrap_or_default()
 }
 
-/// Chooses the output device by name (`None` = system default), saves the choice and reopens
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppInfo {
+    /// Set when the audio output in use is not the saved choice (shown to the user).
+    audio_notice: Option<String>,
+    /// The library folder is being watched for changes.
+    watching: bool,
+}
+
+#[tauri::command]
+fn app_info(app: State<App>) -> AppInfo {
+    AppInfo {
+        audio_notice: app.audio_notice.lock().ok().and_then(|n| n.clone()),
+        watching: app.watcher.lock().is_ok_and(|w| w.is_some()),
+    }
+}
+
+/// Chooses the output device by name (None = system default), saves the choice and reopens
 /// the engine on it. Playback stops.
 #[tauri::command]
 fn set_audio_device(app: State<App>, name: Option<String>) -> Result<(), String> {
@@ -79,68 +202,216 @@ fn set_audio_device(app: State<App>, name: Option<String>) -> Result<(), String>
     settings.audio_device = name;
     settings.save(&app.data_dir)?;
     *app.player.lock().map_err(|_| "player lock poisoned")? = None; // drops the old engine
+    *app.audio_notice
+        .lock()
+        .map_err(|_| "notice lock poisoned")? = None;
     Ok(())
 }
 
-/// Scans a music folder on a background thread. Progress arrives as `scan-progress` events, then
-/// `scan-done` (with a summary) or `scan-error`.
+/// Runs an incremental scan of "folder" unless one is already running. Returns false when busy.
+/// A background run (from the folder watcher) reports nothing unless something changed.
+fn scan_now(handle: &tauri::AppHandle, folder: &str, background: bool) -> bool {
+    let app = handle.state::<App>();
+    if app.scanning.swap(true, Ordering::SeqCst) {
+        if !background {
+            let _ = handle.emit("scan-error", "a scan is already running");
+        }
+        return false;
+    }
+    let result = app.db().and_then(|mut db| {
+        library::scan(&mut db, Path::new(folder), &|p| {
+            if !background {
+                let _ = handle.emit("scan-progress", p);
+            }
+        })
+    });
+    app.scanning.store(false, Ordering::SeqCst);
+    match result {
+        Ok(s) if background && s.added + s.updated + s.removed == 0 => {}
+        Ok(s) => {
+            let _ = handle.emit("scan-done", s);
+        }
+        Err(e) => {
+            let _ = handle.emit("scan-error", e);
+        }
+    }
+    true
+}
+
+/// (Re)starts watching the saved library folder. Does nothing when there is none or it is
+/// unavailable (an unplugged drive); the folder is watched again after the next scan or restart.
+fn restart_watcher(handle: &tauri::AppHandle) {
+    let app = handle.state::<App>();
+    let folder = app.library_folder();
+    let Ok(mut slot) = app.watcher.lock() else {
+        return;
+    };
+    *slot = None;
+    let Some(folder) = folder.filter(|f| Path::new(f).is_dir()) else {
+        return;
+    };
+    let h = handle.clone();
+    let f = folder.clone();
+    match watch::LibraryWatcher::start(
+        &[PathBuf::from(&folder)],
+        Duration::from_secs(2),
+        move || scan_now(&h, &f, true),
+    ) {
+        Ok(w) => *slot = Some(w),
+        Err(e) => eprintln!("could not watch {folder}: {e}"),
+    }
+}
+
+/// Scans a music folder on a background thread and then keeps watching it. Progress arrives as
+/// "scan-progress" events, then "scan-done" (with a summary) or "scan-error".
 #[tauri::command]
 fn start_scan(handle: tauri::AppHandle, app: State<App>, folder: String) -> Result<(), String> {
-    if app.scanning.swap(true, Ordering::SeqCst) {
-        return Err("a scan is already running".into());
-    }
     {
         let mut settings = app.settings.lock().map_err(|_| "settings lock poisoned")?;
         settings.library_folder = Some(folder.clone());
         settings.save(&app.data_dir)?;
     }
     std::thread::spawn(move || {
-        let app = handle.state::<App>();
-        let result = app.db().and_then(|mut db| {
-            library::scan(&mut db, Path::new(&folder), &|p| {
-                let _ = handle.emit("scan-progress", p);
-            })
-        });
-        app.scanning.store(false, Ordering::SeqCst);
-        let _ = match result {
-            Ok(summary) => handle.emit("scan-done", summary),
-            Err(e) => handle.emit("scan-error", e),
-        };
+        restart_watcher(&handle);
+        scan_now(&handle, &folder, false);
     });
     Ok(())
 }
 
+/// Number of tracks in a source (the library with a search, an album, or a playlist).
 #[tauri::command]
-fn track_count(app: State<App>, search: String) -> Result<i64, String> {
-    app.db()?.count(&search)
+fn source_count(app: State<App>, source: Source) -> Result<i64, String> {
+    app.db()?.source_count(&source)
 }
 
 #[tauri::command]
-fn track_page(
+fn source_page(
     app: State<App>,
-    search: String,
-    sorts: Vec<SortKey>,
+    source: Source,
     offset: i64,
     limit: i64,
 ) -> Result<Vec<TrackRow>, String> {
-    app.db()?
-        .page(&search, &sorts, offset, limit.clamp(1, 1000))
+    app.db()?.source_page(&source, offset, limit.clamp(1, 1000))
 }
 
-/// Plays the songs table from row `offset` to the end through the gapless engine.
+/// Plays a source from row "offset" to its end through the gapless engine.
 #[tauri::command]
-fn play_from(
-    app: State<App>,
-    search: String,
-    sorts: Vec<SortKey>,
-    offset: i64,
-) -> Result<(), String> {
-    let paths = app.db()?.paths_from(&search, &sorts, offset)?;
+fn source_play(app: State<App>, source: Source, offset: i64) -> Result<(), String> {
+    let paths = app.db()?.source_paths_from(&source, offset)?;
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    app.note_user_skip();
     app.with_engine(|e| e.play(paths, 0.0))
 }
 
-/// Sets a track's rating, 0-100 (20 per star, 10 per half star); `None` clears it.
+#[tauri::command]
+fn album_count(app: State<App>, search: String) -> Result<i64, String> {
+    app.db()?.album_count(&search)
+}
+
+/// One page of albums. Sort: artist (default), album, year or recent.
+#[tauri::command]
+fn albums(
+    app: State<App>,
+    search: String,
+    sort: String,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<AlbumRow>, String> {
+    app.db()?
+        .albums(&search, &sort, offset, limit.clamp(1, 500))
+}
+
+/// A JPEG thumbnail of the album cover (empty when there is no art), made on first request and
+/// cached in the app data folder.
+#[tauri::command]
+async fn album_thumb(
+    app: State<'_, App>,
+    album_artist: String,
+    album: String,
+) -> Result<tauri::ipc::Response, String> {
+    let data_dir = app.data_dir.clone();
+    let sources = app.db()?.album_art_sources(&album_artist, &album)?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || art::album_thumb(&data_dir, &sources))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
+}
+
+#[derive(Serialize)]
+struct CacheInfo {
+    files: u64,
+    bytes: u64,
+}
+
+#[tauri::command]
+fn art_cache_info(app: State<App>) -> CacheInfo {
+    let (files, bytes) = art::cache_info(&app.data_dir);
+    CacheInfo { files, bytes }
+}
+
+#[tauri::command]
+fn playlists(app: State<App>) -> Result<Vec<PlaylistInfo>, String> {
+    app.db()?.list_playlists()
+}
+
+/// Creates a manual playlist, or a smart one when "rules" is given. Returns its id.
+#[tauri::command]
+fn playlist_create(
+    app: State<App>,
+    name: String,
+    rules: Option<SmartRules>,
+) -> Result<i64, String> {
+    app.db()?.create_playlist(&name, rules.as_ref())
+}
+
+#[tauri::command]
+fn playlist_rename(app: State<App>, id: i64, name: String) -> Result<(), String> {
+    app.db()?.rename_playlist(id, &name)
+}
+
+#[tauri::command]
+fn playlist_delete(app: State<App>, id: i64) -> Result<(), String> {
+    app.db()?.delete_playlist(id)
+}
+
+#[tauri::command]
+fn playlist_set_rules(app: State<App>, id: i64, rules: SmartRules) -> Result<(), String> {
+    app.db()?.set_playlist_rules(id, &rules)
+}
+
+#[tauri::command]
+fn playlist_add(app: State<App>, id: i64, paths: Vec<String>) -> Result<(), String> {
+    app.db()?.playlist_add(id, &paths)
+}
+
+/// Adds every track of a source (an album, the current search) to a manual playlist.
+#[tauri::command]
+fn playlist_add_source(app: State<App>, id: i64, source: Source) -> Result<usize, String> {
+    app.db()?.playlist_add_source(id, &source)
+}
+
+#[tauri::command]
+fn playlist_remove(app: State<App>, id: i64, positions: Vec<i64>) -> Result<(), String> {
+    app.db()?.playlist_remove(id, &positions)
+}
+
+#[tauri::command]
+fn playlist_move(app: State<App>, id: i64, from: i64, to: i64) -> Result<(), String> {
+    app.db()?.playlist_move(id, from, to)
+}
+
+/// Writes the playlist as an M3U8 file at "dest" (chosen by the user) and returns the final path.
+/// Refuses to write inside the music library folder.
+#[tauri::command]
+fn playlist_export(app: State<App>, id: i64, dest: String) -> Result<String, String> {
+    let library = app.library_folder();
+    let dest = db::export_destination(Path::new(&dest), library.as_deref().map(Path::new))?;
+    let text = app.db()?.playlist_m3u8(id)?;
+    std::fs::write(&dest, text).map_err(|e| format!("{}: {e}", dest.display()))?;
+    Ok(dest.display().to_string())
+}
+
+/// Sets a track's rating, 0-100 (20 per star, 10 per half star); None clears it.
 /// Stored in the database only; the file's tags are never changed.
 #[tauri::command]
 fn set_rating(app: State<App>, path: String, rating: Option<i64>) -> Result<(), String> {
@@ -152,7 +423,7 @@ fn set_favorite(app: State<App>, path: String, favorite: bool) -> Result<(), Str
     app.db()?.set_favorite(&path, favorite)
 }
 
-/// Sets custom field `slot` (1 to 4); `None` or empty clears it.
+/// Sets custom field "slot" (1 to 4); None or empty clears it.
 #[tauri::command]
 fn set_custom(
     app: State<App>,
@@ -175,6 +446,7 @@ fn resume(app: State<App>) -> Result<(), String> {
 
 #[tauri::command]
 fn next(app: State<App>) -> Result<(), String> {
+    app.note_user_skip();
     app.with_engine(|e| e.next())
 }
 
@@ -226,17 +498,52 @@ pub fn run() {
                 data_dir,
                 player: Mutex::new(None),
                 scanning: AtomicBool::new(false),
+                tracker: Mutex::new(PlayTracker::default()),
+                watcher: Mutex::new(None),
+                audio_notice: Mutex::new(None),
             });
+            let handle = app.handle().clone();
+            restart_watcher(&handle);
+            // Monitor: counts plays and skips, and notices when the output device disappears.
+            std::thread::Builder::new()
+                .name("tunecraft-monitor".into())
+                .spawn(move || {
+                    let mut rounds = 0u32;
+                    loop {
+                        std::thread::sleep(Duration::from_millis(250));
+                        let app = handle.state::<App>();
+                        app.tick();
+                        rounds = rounds.wrapping_add(1);
+                        if rounds.is_multiple_of(8) {
+                            app.check_device();
+                        }
+                    }
+                })?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             audio_devices,
             get_settings,
+            app_info,
             set_audio_device,
             start_scan,
-            track_count,
-            track_page,
-            play_from,
+            source_count,
+            source_page,
+            source_play,
+            album_count,
+            albums,
+            album_thumb,
+            art_cache_info,
+            playlists,
+            playlist_create,
+            playlist_rename,
+            playlist_delete,
+            playlist_set_rules,
+            playlist_add,
+            playlist_add_source,
+            playlist_remove,
+            playlist_move,
+            playlist_export,
             set_rating,
             set_favorite,
             set_custom,

@@ -3,10 +3,11 @@
 **Open-source, MIT-licensed, cross-platform music player and library manager.**
 A familiar iTunes-style app without the bloat.
 
-> **Status: pre-alpha.** You can scan a music folder into a searchable library, browse it in a fast songs table,
-> and double-click to play gapless through your chosen output device. You can rate tracks (half stars), mark favorites,
-> fill four custom fields, pick columns and sort by several columns. Playlists, tag editing and albums come next.
-> See [ROADMAP.md](ROADMAP.md).
+> **Status: pre-alpha.** You can scan a music folder into a searchable library (and it keeps watching the folder for
+> new, changed and removed files), browse it as a songs table or an album grid with cover art, and double-click to
+> play gapless through your chosen output device. You can rate tracks (half stars), mark favorites, fill four custom
+> fields, pick columns and sort by several columns, build manual and smart playlists (export them as M3U8), and play
+> and skip counts are tracked. Tag editing comes next. See [ROADMAP.md](ROADMAP.md).
 
 ## Goals
 
@@ -34,8 +35,10 @@ Reading your library is always safe. Writing is always explicit.
 |---|---|
 | App shell | [Tauri 2](https://tauri.app) (Rust) |
 | Audio decode / resample / output | symphonia / rubato / cpal |
-| Tags | lofty (planned) |
-| Library database | SQLite via rusqlite (planned) |
+| Tags | lofty (read-only for now) |
+| Library database | SQLite via rusqlite (FTS5) |
+| Cover art thumbnails | image (jpeg and png only) |
+| Folder watching | notify |
 | UI | React + TypeScript + Vite |
 
 Playback runs in Rust, not in the webview, so it behaves the same on all three operating systems.
@@ -79,6 +82,8 @@ cargo test
 cargo run --example devices    # prints your audio output devices
 cargo run --release --example gapless -- a.mp3 b.flac   # plays files back to back and logs the join (never uses an HDMI device)
 cargo run --release --example scan -- <music folder> <database file>   # read-only scan, prints a summary
+cargo run --release --example albums -- <database file> <thumbnail folder>   # album count, cover art coverage, thumbnail cache size
+cargo run --release --example watch    # folder-watcher check in a temp folder (add, change, remove, re-add)
 cd ..
 npm run build                  # type-check and bundle the UI
 ```
@@ -94,6 +99,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). AI coding agents: read [AGENTS.md](AGENT
 ## License
 
 [MIT](LICENSE) © 2026 Chris Patterson
+
 
 
 

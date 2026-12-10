@@ -1,0 +1,318 @@
+//! Album cover art: finds a cover for an album and keeps small JPEG thumbnails in a cache folder
+//! inside the app data directory (never in the music folder).
+//!
+//! Order: a picture embedded in one of the album's files first, then a folder image named cover,
+//! folder or front (jpg, jpeg or png) next to the tracks. Music files are only read, never written.
+//! Thumbnails are made lazily, the first time an album is shown. A cached thumbnail is named after
+//! a hash of its source file (path, modified time, size), so changed art is picked up and nothing
+//! stale is ever served.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use lofty::picture::PictureType;
+use lofty::prelude::*;
+
+use crate::db::ArtSource;
+
+/// Longest side of a cached thumbnail, in pixels.
+pub const THUMB_PX: u32 = 256;
+const JPEG_QUALITY: u8 = 82;
+const FOLDER_NAMES: [&str; 3] = ["cover", "folder", "front"];
+const FOLDER_EXTS: [&str; 3] = ["jpg", "jpeg", "png"];
+/// How many files / folders of one album are tried before giving up.
+const TRIES: usize = 3;
+
+/// A thumbnail (JPEG bytes) for an album, given its tracks in play order. Reads the cache first.
+pub fn album_thumb(data_dir: &Path, sources: &[ArtSource]) -> Option<Vec<u8>> {
+    let cache = data_dir.join("thumbs");
+    let px = THUMB_PX.to_string();
+
+    for s in sources.iter().filter(|s| s.has_art).take(TRIES) {
+        let key = cache_key(&[
+            "embedded",
+            &s.path,
+            &s.mtime.to_string(),
+            &s.size.to_string(),
+            &px,
+        ]);
+        if let Some(hit) = read_cached(&cache, &key) {
+            return Some(hit);
+        }
+        if let Some(jpg) = embedded_picture(Path::new(&s.path)).and_then(|b| make_thumb(&b)) {
+            write_cached(&cache, &key, &jpg);
+            return Some(jpg);
+        }
+    }
+
+    let mut seen = HashSet::new();
+    for s in sources {
+        let Some(dir) = Path::new(&s.path).parent() else {
+            continue;
+        };
+        if !seen.insert(dir.to_path_buf()) {
+            continue;
+        }
+        if seen.len() > TRIES {
+            break;
+        }
+        let Some(img) = find_folder_image(dir) else {
+            continue;
+        };
+        let Ok(meta) = fs::metadata(&img) else {
+            continue;
+        };
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis());
+        let key = cache_key(&[
+            "folder",
+            &img.to_string_lossy(),
+            &mtime.to_string(),
+            &meta.len().to_string(),
+            &px,
+        ]);
+        if let Some(hit) = read_cached(&cache, &key) {
+            return Some(hit);
+        }
+        if let Some(jpg) = fs::read(&img).ok().and_then(|b| make_thumb(&b)) {
+            write_cached(&cache, &key, &jpg);
+            return Some(jpg);
+        }
+    }
+    None
+}
+
+/// The best cover image file in a folder: cover, folder, then front; jpg, jpeg, then png.
+pub fn find_folder_image(dir: &Path) -> Option<PathBuf> {
+    let mut files: HashMap<String, PathBuf> = HashMap::new();
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            files.insert(
+                entry.file_name().to_string_lossy().to_lowercase(),
+                entry.path(),
+            );
+        }
+    }
+    FOLDER_NAMES
+        .iter()
+        .flat_map(|n| FOLDER_EXTS.iter().map(move |e| format!("{n}.{e}")))
+        .find_map(|name| files.remove(&name))
+}
+
+/// The front cover (or else the first picture) embedded in a music file's tags.
+fn embedded_picture(path: &Path) -> Option<Vec<u8>> {
+    let tagged = lofty::read_from_path(path).ok()?;
+    let pictures: Vec<_> = tagged.tags().iter().flat_map(|t| t.pictures()).collect();
+    let pic = pictures
+        .iter()
+        .find(|p| p.pic_type() == PictureType::CoverFront)
+        .or(pictures.first())?;
+    Some(pic.data().to_vec())
+}
+
+/// Decodes a JPEG or PNG and returns it as a JPEG no larger than THUMB_PX on its longest side.
+pub fn make_thumb(bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let img = if img.width() <= THUMB_PX && img.height() <= THUMB_PX {
+        img
+    } else {
+        img.thumbnail(THUMB_PX, THUMB_PX)
+    };
+    let rgb = img.to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY)
+        .encode(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .ok()?;
+    Some(out)
+}
+
+/// Number of cached thumbnails and their total size in bytes.
+pub fn cache_info(data_dir: &Path) -> (u64, u64) {
+    let Ok(entries) = fs::read_dir(data_dir.join("thumbs")) else {
+        return (0, 0);
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .fold((0, 0), |(n, bytes), m| (n + 1, bytes + m.len()))
+}
+
+/// FNV-1a over the parts, as 16 hex digits.
+fn cache_key(parts: &[&str]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for b in part.bytes().chain(std::iter::once(0x1f)) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{h:016x}")
+}
+
+fn read_cached(cache: &Path, key: &str) -> Option<Vec<u8>> {
+    fs::read(cache.join(format!("{key}.jpg"))).ok()
+}
+
+/// Best effort: a failure to cache only means the thumbnail is made again next time.
+fn write_cached(cache: &Path, key: &str, jpg: &[u8]) {
+    if fs::create_dir_all(cache).is_err() {
+        return;
+    }
+    let tmp = cache.join(format!("{key}.tmp{}", std::process::id()));
+    if fs::write(&tmp, jpg).is_ok() && fs::rename(&tmp, cache.join(format!("{key}.jpg"))).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lofty::config::WriteOptions;
+    use lofty::picture::Picture;
+    use lofty::tag::{Tag, TagType};
+    use std::io::Cursor;
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(w, h, image::Rgb([200, 30, 30]));
+        let mut out = Vec::new();
+        img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tunecraft-art-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn dims(jpg: &[u8]) -> (u32, u32) {
+        let img = image::load_from_memory(jpg).unwrap();
+        (img.width(), img.height())
+    }
+
+    /// A short silent mono WAV with an ID3 tag holding a PNG cover (in the temp folder only).
+    fn wav_with_cover(path: &Path, cover: &[u8]) {
+        let data_len = 8820u32;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&44100u32.to_le_bytes());
+        b.extend_from_slice(&88200u32.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data_len.to_le_bytes());
+        b.resize(b.len() + data_len as usize, 0);
+        fs::write(path, b).unwrap();
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title("T".into());
+        let mut pic = Picture::from_reader(&mut Cursor::new(cover)).unwrap();
+        pic.set_pic_type(PictureType::CoverFront);
+        tag.push_picture(pic);
+        tag.save_to_path(path, WriteOptions::default()).unwrap();
+    }
+
+    fn source(path: &Path, has_art: bool) -> ArtSource {
+        let meta = fs::metadata(path).ok();
+        ArtSource {
+            path: path.to_string_lossy().into_owned(),
+            mtime: 1,
+            size: meta.map_or(0, |m| m.len() as i64),
+            has_art,
+        }
+    }
+
+    #[test]
+    fn thumbnails_are_scaled_down_but_never_up() {
+        let big = make_thumb(&png(600, 400)).unwrap();
+        assert_eq!(dims(&big), (256, 171));
+        let small = make_thumb(&png(100, 80)).unwrap();
+        assert_eq!(dims(&small), (100, 80));
+        assert!(make_thumb(b"not an image").is_none());
+    }
+
+    #[test]
+    fn folder_image_preference_order() {
+        let d = temp("order");
+        assert_eq!(find_folder_image(&d), None);
+        fs::write(d.join("back.jpg"), b"x").unwrap();
+        assert_eq!(
+            find_folder_image(&d),
+            None,
+            "only cover, folder and front count"
+        );
+        fs::write(d.join("Front.PNG"), b"x").unwrap();
+        fs::write(d.join("Folder.jpg"), b"x").unwrap();
+        let found = find_folder_image(&d).unwrap();
+        assert_eq!(
+            found.file_name().unwrap().to_string_lossy().to_lowercase(),
+            "folder.jpg"
+        );
+        fs::write(d.join("cover.png"), b"x").unwrap();
+        let found = find_folder_image(&d).unwrap();
+        assert_eq!(found.file_name().unwrap().to_string_lossy(), "cover.png");
+        fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn embedded_art_wins_then_folder_image_and_the_cache_is_reused() {
+        let music = temp("music");
+        let data = temp("data");
+
+        // Folder image only: found, cached, and served from the cache the second time.
+        let track = music.join("a.mp3");
+        fs::write(&track, b"not audio").unwrap();
+        fs::write(music.join("cover.png"), png(500, 500)).unwrap();
+        let sources = [source(&track, false)];
+        let first = album_thumb(&data, &sources).expect("folder image is used");
+        assert_eq!(dims(&first), (256, 256));
+        assert_eq!(cache_info(&data).0, 1);
+        fs::remove_file(music.join("cover.png")).unwrap();
+        assert!(
+            album_thumb(&data, &sources).is_none(),
+            "no source file, no art"
+        );
+
+        // Embedded picture beats a folder image.
+        fs::write(music.join("cover.png"), png(500, 500)).unwrap();
+        let wav = music.join("b.wav");
+        wav_with_cover(&wav, &png(300, 200));
+        let sources = [source(&wav, true)];
+        let thumb = album_thumb(&data, &sources).expect("embedded art is used");
+        assert_eq!(
+            dims(&thumb),
+            (256, 171),
+            "the 300x200 embedded picture, not the square folder image"
+        );
+        let files_after_first = cache_info(&data).0;
+        assert_eq!(album_thumb(&data, &sources).unwrap(), thumb);
+        assert_eq!(
+            cache_info(&data).0,
+            files_after_first,
+            "second call hit the cache"
+        );
+
+        // A file that claims art but has none falls back to the folder image.
+        let sources = [source(&track, true)];
+        assert!(album_thumb(&data, &sources).is_some());
+        fs::remove_dir_all(music).ok();
+        fs::remove_dir_all(data).ok();
+    }
+}

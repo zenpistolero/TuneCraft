@@ -5,7 +5,8 @@
 //! fields). `user_data` is keyed by path and is never deleted with the file index, so it survives
 //! rescans and index rebuilds. The database lives in the app data directory, never in the music
 //! folder, and nothing here writes to music files. Schema changes are numbered migrations tracked
-//! with `PRAGMA user_version`.
+//! with `PRAGMA user_version`. Playlists (manual and smart) are in the same user-data side and keyed
+//! by path, so they survive rebuilds too.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,6 +14,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, Row, params, params_from_iter};
 use serde::{Deserialize, Serialize};
+
+mod albums;
+mod playlists;
+mod source;
+
+pub use albums::{AlbumRow, ArtSource};
+pub use playlists::{Op, PlaylistInfo, Rule, SmartRules, export_destination, to_m3u8};
+pub use source::Source;
 
 /// Migration N (0-based) upgrades the schema from version N to N+1. Never edit one that has
 /// shipped; add a new one.
@@ -98,6 +107,23 @@ const MIGRATIONS: &[&str] = &[
         SELECT t.id, t.title, t.artist, t.album_artist, t.album, t.genre, t.composer, t.comment, t.grouping, new.custom1, new.custom2, new.custom3, new.custom4
         FROM tracks t WHERE t.path = new.path;
     END;",
+    "CREATE TABLE playlists (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        -- NULL for a manual playlist; the saved rules (JSON) for a smart one.
+        rules TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    -- Manual playlist entries are keyed by path (like user_data), not by track id, so they
+    -- survive rescans and index rebuilds. Positions are 0..n with no gaps.
+    CREATE TABLE playlist_items (
+        playlist_id INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        PRIMARY KEY (playlist_id, position)
+    );
+    CREATE INDEX playlist_items_path ON playlist_items (path);",
 ];
 
 /// One track as read from a file (what the scanner stores).
@@ -168,10 +194,12 @@ pub struct TrackRow {
     pub custom4: Option<String>,
     /// When the file was first seen (ms since the epoch); kept across rescans.
     pub date_added: Option<i64>,
+    /// Position in the playlist (playlist lists only).
+    pub position: Option<i64>,
 }
 
 /// One column of a (possibly multi-column) sort.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SortKey {
     pub key: String,
     #[serde(default)]
@@ -367,6 +395,28 @@ impl Db {
             .map_err(|e| e.to_string())
     }
 
+    /// Counts one play: play count up by one and last played set to now.
+    pub fn record_play(&self, path: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE user_data SET play_count = play_count + 1, last_played = ?2 WHERE path = ?1",
+                params![path, now_ms()],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Counts one skip.
+    pub fn record_skip(&self, path: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE user_data SET skip_count = skip_count + 1 WHERE path = ?1",
+                params![path],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
     /// Number of tracks matching `search` (all tracks when empty).
     pub fn count(&self, search: &str) -> Result<i64, String> {
         let (from, args) = from_clause(search);
@@ -454,6 +504,7 @@ fn row_to_track(r: &Row) -> rusqlite::Result<TrackRow> {
         custom3: r.get(30)?,
         custom4: r.get(31)?,
         date_added: r.get(32)?,
+        position: r.get::<_, Option<i64>>(33).ok().flatten(),
     })
 }
 

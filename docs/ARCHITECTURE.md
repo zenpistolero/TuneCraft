@@ -12,10 +12,14 @@ Status: pre-alpha. The audio module works; modules marked *stub* contain only do
                 │ Tauri commands (invoke) and events
 ┌───────────────┴────────────────────────────────────────────────────────────┐
 │  Rust core (src-tauri/src/)                                                │
-│  audio/    gapless playback engine, output devices   (working, spike)      │
-│  library/  folder scanning (lofty, incremental)      (working, spike)      │
+│  audio/    gapless playback engine, devices, fallback (working)            │
+│  library/  folder scanning (lofty, incremental)      (working)             │
+│  watch.rs  folder watching, debounced rescans        (working)             │
+│  stats.rs  play and skip counting                    (working)             │
+│  art.rs    album cover art, thumbnail cache          (working)             │
+│  db/       SQLite schema, migrations, FTS5, albums,                        │
+│            playlists, sources                        (working)             │
 │  tags/     read/write tags and cover art, plan+undo  (stub)                │
-│  db/       SQLite schema, migrations, FTS5 search    (working, spike)      │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -31,16 +35,21 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 - **engine.rs:** a worker thread keeps about 0.5 s of audio buffered; the cpal callback drains it, applies volume, and records when each track becomes audible (plus any silent frames inserted when the buffer ran dry). Seek, next and stop drop the buffered audio and refill. Pause, resume and volume are atomics.
 - **Tauri commands:** `play_files`, `pause`, `resume`, `next`, `stop`, `seek`, `set_volume`, `status`. The UI polls `status`; it never plays audio itself.
 - **Tests:** `cargo test` joins generated WAVs through the pipeline into memory and checks exact frame counts and continuity. `cargo run --release --example gapless -- <files>` does the same on real files and prints the measured join.
-- **Known limits:** no ReplayGain, shuffle, repeat or device choice yet; pause and volume changes are abrupt (no fade); the output device is opened once and not reopened if it disappears.
+- **Output device fallback:** the saved device is used when connected. If it is missing at startup (or the saved choice is "system default" and the default is an HDMI or display output), `resolve_device` falls back to the system default output, or else the first output that is not HDMI-like, and the UI shows a notice. If the open device disappears during playback (a monitor thread checks every 2 s and the stream reports it), playback stops with a notice and the next play uses the fallback. The saved choice is never overwritten, so it applies again when the device returns. HDMI and display outputs are never chosen automatically; picking one by hand in the device list (marked with a warning) is still allowed.
+- **Known limits:** no ReplayGain, shuffle or repeat yet; pause and volume changes are abrupt (no fade); the device is reopened only on the next play after it disappears.
 
 ## Library and database (src-tauri/src/library/, db/)
 
 - **Scan:** walks the chosen folder, reads tags and properties with lofty on a rayon thread pool, and writes in one transaction. A rescan skips files whose modified time and size are unchanged and removes rows for deleted files. A missing folder is an error and never empties the library. Music files are only opened for reading.
 - **Database:** SQLite (rusqlite, bundled) in the app data directory, never in the music folder. Versioned migrations use PRAGMA user_version. The tracks table has an FTS5 index (external content, kept in sync by triggers); search turns each typed word into a prefix match.
-- **UI table:** the songs table is virtualized and loads 200-row pages on demand (sorting and search happen in SQL); "play from here" asks Rust for the paths from that row onward.
+- **Sources:** the songs table, an album and a playlist are all a "source" (`db/source.rs`): the backend answers `source_count`, `source_page` and `source_play` for each, so the UI (and a future local API) treats every track list the same way. The table is virtualized and loads 200-row pages on demand (sorting and search happen in SQL); "play from here" asks Rust for the paths from that row onward.
+- **Albums:** tracks are grouped by album artist (else artist) plus album, ignoring case; tracks without an album name are not in any album. Covers come from an embedded picture first, then a folder image named cover, folder or front (jpg, jpeg, png). Thumbnails (256 px JPEG, made lazily on first view) are cached in `thumbs/` in the app data directory, named by a hash of the source file's path, modified time and size, so changed art is picked up and the music folder is never written to. Albums without art show a placeholder; the cover finder does not guess other file names yet.
+- **Playlists:** manual playlists (an ordered list of paths) and smart playlists (saved rules: field, operator and value joined by AND or OR, plus sort and limit) are stored in the same user-data side of the database, keyed by path like `user_data`, so they survive rescans and index rebuilds. Rules are turned into parameterized SQL from a whitelist of fields. A manual entry whose file is missing is hidden and counted as "missing", and returns when the file does. Export writes an M3U8 file to a place the user picks; the backend refuses to write inside the library folder.
+- **Play stats:** `stats.rs` counts a play after 50% of the track or 4 minutes of actual listening (whichever comes first; seeking ahead earns no credit) and a skip when the user moves on (next, or starting another list) before that point; letting a track end is never a skip. A monitor thread feeds it the player state four times a second and updates `play_count`, `skip_count` and `last_played`.
+- **Folder watching:** after a scan the library folder is watched with notify (recursive). Changes to music files or folders are debounced (2 s of quiet, at most 30 s) into the existing incremental scan, so adds, changes and removes are picked up; a watcher overflow also triggers a rescan. User data is keyed by path, so a removed and re-added file keeps its rating and counts. Renaming or moving a file still looks like a remove plus an add.
 - **User data:** rating (0-100, 5 stars with half steps), favorite, play and skip counts, last played, first-seen date and four custom text fields live in a separate `user_data` table keyed by path. Rescans and index rebuilds never delete it, and a file's tag rating only seeds the rating once on first import. Ratings are stored in the database only; TuneCraft does not write tags yet. Moving a file loses its user data until path relinking exists.
 - **Settings:** output device and library folder are saved in settings.json in the app data directory.
-- **Known gaps:** CAF, MKA, MKV and WebM are indexed by file name only (lofty cannot read their tags); no file watching, albums view or playlists yet.
+- **Known gaps:** CAF, MKA, MKV and WebM are indexed by file name only (lofty cannot read their tags); one library folder; no playlist import, drag-and-drop reordering or play queue yet.
 
 ## Principles
 
@@ -55,7 +64,7 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 | Path | Purpose |
 |---|---|
 | `src/` | React + TypeScript UI |
-| `src-tauri/src/` | Rust core (`audio`, `library`, `tags`, `db`) |
+| `src-tauri/src/` | Rust core (`audio`, `library`, `db`, `art`, `stats`, `watch`, `tags`) |
 | `src-tauri/examples/` | Headless programs: `devices` lists output devices, `gapless` plays files back to back and logs the join |
 | `docs/research/` | Feature catalog, user-feedback research, original plan |
 | `.github/workflows/` | CI: build and test on Windows, macOS, Linux |
@@ -63,10 +72,11 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 ## Dependencies to add (by phase)
 
 - Spike: symphonia, rubato, ebur128 (ReplayGain), rusqlite
-- Alpha: lofty (tags), notify (file watching), souvlaki (media controls)
+- Alpha: lofty (tags, in use), notify (file watching, in use; CC0-1.0 licensed), image (cover thumbnails, in use; MIT or Apache-2.0), souvlaki (media controls)
 - Later: musicbrainz_rs, rusty_chromaprint, biquad
 
 Licenses are tracked in [docs/research/plan.md](research/plan.md) section 4. Add `cargo-deny` and a generated third-party license file during repo hardening.
+
 
 
 

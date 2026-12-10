@@ -78,6 +78,10 @@ struct Shared {
     volume: AtomicU32,
     out_rate: u32,
     out_ch: usize,
+    /// Name of the output device that was opened.
+    device_name: String,
+    /// The device reported that it is gone.
+    lost: AtomicBool,
 }
 
 impl Shared {
@@ -142,6 +146,16 @@ impl Engine {
             shared,
             thread: Some(thread),
         })
+    }
+
+    /// Name of the output device in use.
+    pub fn device_name(&self) -> &str {
+        &self.shared.device_name
+    }
+
+    /// True once the output device has reported that it is no longer available.
+    pub fn is_lost(&self) -> bool {
+        self.shared.lost.load(Ordering::Relaxed)
     }
 
     /// Output sample rate and channel count of the device.
@@ -356,10 +370,18 @@ fn open_output(name: Option<&str>) -> Result<(Arc<Shared>, cpal::Stream), String
         volume: AtomicU32::new(1.0f32.to_bits()),
         out_rate: supported.sample_rate(),
         out_ch: usize::from(supported.channels()),
+        device_name: super::device_name(&device),
+        lost: AtomicBool::new(false),
     });
     let config = supported.config();
     let sh = shared.clone();
-    let err_fn = |e| eprintln!("audio stream error: {e}");
+    let for_errors = shared.clone();
+    let err_fn = move |e: cpal::Error| {
+        eprintln!("audio stream error: {e}");
+        if e.kind() == cpal::ErrorKind::DeviceNotAvailable {
+            for_errors.lost.store(true, Ordering::Relaxed);
+        }
+    };
     macro_rules! build {
         ($t:ty) => {
             device.build_output_stream(
