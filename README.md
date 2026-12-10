@@ -3,8 +3,9 @@
 **Open-source, MIT-licensed, cross-platform music player and library manager.**
 A familiar iTunes-style app without the bloat.
 
-> **Status: pre-alpha.** The playback engine spike works: it plays a queue of files gapless
-> (`cargo run --example gapless`), but there is no library or real UI yet. See [ROADMAP.md](ROADMAP.md).
+> **Status: pre-alpha.** You can scan a music folder into a searchable library, browse it in a fast songs table,
+> and double-click to play gapless through your chosen output device. Playlists, tag editing and albums come next.
+> See [ROADMAP.md](ROADMAP.md).
 
 ## Goals
 
@@ -75,7 +76,8 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo run --example devices    # prints your audio output devices
-cargo run --release --example gapless -- a.mp3 b.flac   # plays files back to back and logs the join
+cargo run --release --example gapless -- a.mp3 b.flac   # plays files back to back and logs the join (never uses an HDMI device)
+cargo run --release --example scan -- <music folder> <database file>   # read-only scan, prints a summary
 cd ..
 npm run build                  # type-check and bundle the UI
 ```
@@ -91,4 +93,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). AI coding agents: read [AGENTS.md](AGENT
 ## License
 
 [MIT](LICENSE) © 2026 Chris Patterson
+
 

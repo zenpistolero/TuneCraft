@@ -1,8 +1,9 @@
 //! Plays files back to back through the gapless engine and logs each track change.
 //!
-//! cargo run --release --example gapless -- [--tail SECS] [--after SECS] <file1> <file2> ...
+//! cargo run --release --example gapless -- [--tail SECS] [--after SECS] [--device NAME] <file1> <file2> ...
 //!
 //! --tail SECS   start the first file SECS before its end so the first join comes quickly (default 8)
+//! --device NAME  output device (default: the first one that is not HDMI)
 //! --after SECS  keep playing SECS after the last track starts, then stop (default 3)
 //!
 //! Files are only read, never modified.
@@ -16,11 +17,13 @@ use tunecraft_lib::audio::decode::TrackSource;
 
 fn main() {
     let (mut tail, mut after) = (8.0f64, 3.0f64);
+    let mut device: Option<String> = None;
     let mut files = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--tail" => tail = args.next().and_then(|v| v.parse().ok()).unwrap_or(tail),
+            "--device" => device = args.next(),
             "--after" => after = args.next().and_then(|v| v.parse().ok()).unwrap_or(after),
             _ => files.push(PathBuf::from(a)),
         }
@@ -30,7 +33,18 @@ fn main() {
         std::process::exit(2);
     }
 
-    let engine = Engine::new().unwrap_or_else(|e| {
+    // Never play through HDMI (the monitor): pick a non-HDMI device unless one is named.
+    let device = device.or_else(tunecraft_lib::audio::first_non_hdmi_device);
+    let Some(device) = device else {
+        eprintln!("no non-HDMI output device found; pass --device NAME");
+        std::process::exit(1);
+    };
+    if tunecraft_lib::audio::is_hdmi_like(&device) {
+        eprintln!("refusing to play through HDMI-like device: {device}");
+        std::process::exit(1);
+    }
+    println!("output device name: {device}");
+    let engine = Engine::open(Some(&device)).unwrap_or_else(|e| {
         eprintln!("cannot open audio output: {e}");
         std::process::exit(1);
     });

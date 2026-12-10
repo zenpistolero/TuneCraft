@@ -10,7 +10,7 @@ Full reasoning: [docs/research/plan.md](docs/research/plan.md).
 - [ ] Decision gate: if both pass, commit to this stack
 
 ## Phase 1 — MVP alpha (4–6 weeks, Windows first)
-- Library: add folders, background scan + watch, SQLite store, incremental rescan, tolerate offline drives, import iTunes/Apple Music library XML (play counts, ratings, playlists)
+- Library (first slice done: one folder, background scan, SQLite + FTS5, incremental rescan, virtualized songs table, device choice): add folders, background scan + watch, SQLite store, incremental rescan, tolerate offline drives, import iTunes/Apple Music library XML (play counts, ratings, playlists)
 - Views: Songs table, column browser (Genre / Artist / Album), album grid with cover art, instant search, virtualized lists
 - Playback: gapless, queue, true shuffle, repeat, volume, output device choice, ReplayGain, media keys / system media controls, mini-player
 - Playlists: manual + folders, M3U import/export, basic smart playlists (rule builder, AND/OR)
@@ -46,4 +46,5 @@ Goes on top of the Phase 3 organizer, renamer, duplicate finder and MusicBrainz 
 
 ## Non-goals (for now)
 iPhone sync, streaming-service playback and DRM (Digital Rights Management), video, a store.
+
 

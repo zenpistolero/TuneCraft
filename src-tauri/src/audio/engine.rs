@@ -121,11 +121,18 @@ pub struct Engine {
 impl Engine {
     /// Opens the default output device.
     pub fn new() -> Result<Self, String> {
+        Self::open(None)
+    }
+
+    /// Opens the output device called `device` (see [`super::list_output_devices`]), or the
+    /// system default when `None`.
+    pub fn open(device: Option<&str>) -> Result<Self, String> {
+        let device = device.map(str::to_owned);
         let (tx, rx) = mpsc::channel();
         let (init_tx, init_rx) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("tunecraft-audio".into())
-            .spawn(move || worker_main(rx, init_tx))
+            .spawn(move || worker_main(rx, init_tx, device))
             .map_err(|e| e.to_string())?;
         let shared = init_rx
             .recv()
@@ -225,8 +232,12 @@ impl Drop for Engine {
 }
 
 /// The audio thread: owns the cpal stream (it must stay on this thread) and decodes the queue.
-fn worker_main(rx: Receiver<Cmd>, init: Sender<Result<Arc<Shared>, String>>) {
-    let (shared, _stream) = match open_output() {
+fn worker_main(
+    rx: Receiver<Cmd>,
+    init: Sender<Result<Arc<Shared>, String>>,
+    device: Option<String>,
+) {
+    let (shared, _stream) = match open_output(device.as_deref()) {
         Ok(v) => v,
         Err(e) => {
             let _ = init.send(Err(e));
@@ -326,10 +337,18 @@ fn worker_main(rx: Receiver<Cmd>, init: Sender<Result<Arc<Shared>, String>>) {
 }
 
 /// Opens the default device and starts its stream (silent until audio is queued).
-fn open_output() -> Result<(Arc<Shared>, cpal::Stream), String> {
-    let device = cpal::default_host()
-        .default_output_device()
-        .ok_or("no audio output device")?;
+fn open_output(name: Option<&str>) -> Result<(Arc<Shared>, cpal::Stream), String> {
+    let host = cpal::default_host();
+    let device = match name {
+        Some(name) => host
+            .output_devices()
+            .map_err(|e| e.to_string())?
+            .find(|d| super::device_name(d) == name)
+            .ok_or_else(|| format!("audio output device not found: {name}"))?,
+        None => host
+            .default_output_device()
+            .ok_or("no audio output device")?,
+    };
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
     let shared = Arc::new(Shared {
         ring: Mutex::new(Ring::default()),

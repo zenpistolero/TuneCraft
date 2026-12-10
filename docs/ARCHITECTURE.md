@@ -13,9 +13,9 @@ Status: pre-alpha. The audio module works; modules marked *stub* contain only do
 ┌───────────────┴────────────────────────────────────────────────────────────┐
 │  Rust core (src-tauri/src/)                                                │
 │  audio/    gapless playback engine, output devices   (working, spike)      │
-│  library/  folder scanning, watching, import         (stub)                │
+│  library/  folder scanning (lofty, incremental)      (working, spike)      │
 │  tags/     read/write tags and cover art, plan+undo  (stub)                │
-│  db/       SQLite schema, queries, search            (stub)                │
+│  db/       SQLite schema, migrations, FTS5 search    (working, spike)      │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -32,6 +32,14 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 - **Tauri commands:** `play_files`, `pause`, `resume`, `next`, `stop`, `seek`, `set_volume`, `status`. The UI polls `status`; it never plays audio itself.
 - **Tests:** `cargo test` joins generated WAVs through the pipeline into memory and checks exact frame counts and continuity. `cargo run --release --example gapless -- <files>` does the same on real files and prints the measured join.
 - **Known limits:** no ReplayGain, shuffle, repeat or device choice yet; pause and volume changes are abrupt (no fade); the output device is opened once and not reopened if it disappears.
+
+## Library and database (src-tauri/src/library/, db/)
+
+- **Scan:** walks the chosen folder, reads tags and properties with lofty on a rayon thread pool, and writes in one transaction. A rescan skips files whose modified time and size are unchanged and removes rows for deleted files. A missing folder is an error and never empties the library. Music files are only opened for reading.
+- **Database:** SQLite (rusqlite, bundled) in the app data directory, never in the music folder. Versioned migrations use PRAGMA user_version. The tracks table has an FTS5 index (external content, kept in sync by triggers); search turns each typed word into a prefix match.
+- **UI table:** the songs table is virtualized and loads 200-row pages on demand (sorting and search happen in SQL); "play from here" asks Rust for the paths from that row onward.
+- **Settings:** output device and library folder are saved in settings.json in the app data directory.
+- **Known gaps:** CAF, MKA, MKV and WebM are indexed by file name only (lofty cannot read their tags); no file watching, albums view or playlists yet.
 
 ## Principles
 
@@ -58,4 +66,5 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 - Later: musicbrainz_rs, rusty_chromaprint, biquad
 
 Licenses are tracked in [docs/research/plan.md](research/plan.md) section 4. Add `cargo-deny` and a generated third-party license file during repo hardening.
+
 

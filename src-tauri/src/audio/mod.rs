@@ -26,6 +26,33 @@ pub struct AudioDevice {
     pub is_default: bool,
 }
 
+/// True when a device name looks like an HDMI / DisplayPort / monitor output.
+///
+/// Tests and examples must never play through these (see AGENTS.md).
+pub fn is_hdmi_like(name: &str) -> bool {
+    let n = name.to_lowercase();
+    [
+        "hdmi",
+        "displayport",
+        "display",
+        "monitor",
+        "nvidia high definition",
+        "amd high definition",
+        "digital output",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
+}
+
+/// The first output device that is not HDMI-like, for tests and examples.
+pub fn first_non_hdmi_device() -> Option<String> {
+    list_output_devices()
+        .ok()?
+        .into_iter()
+        .map(|d| d.name)
+        .find(|n| !is_hdmi_like(n))
+}
+
 /// Returns every output device on the default audio host.
 ///
 /// An empty list is not an error (for example a headless CI machine has no sound card).
@@ -43,7 +70,7 @@ pub fn list_output_devices() -> Result<Vec<AudioDevice>, String> {
         .collect())
 }
 
-fn device_name(device: &cpal::Device) -> String {
+pub(crate) fn device_name(device: &cpal::Device) -> String {
     device
         .description()
         .map(|d| d.name().to_string())
@@ -53,6 +80,14 @@ fn device_name(device: &cpal::Device) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hdmi_names_are_recognized() {
+        assert!(is_hdmi_like("3 - 2757 (AMD High Definition Audio Device)"));
+        assert!(is_hdmi_like("LG ULTRAGEAR (NVIDIA High Definition Audio)"));
+        assert!(is_hdmi_like("HDMI Output"));
+        assert!(!is_hdmi_like("Speakers (Realtek(R) Audio)"));
+    }
 
     /// Proves the cpal audio stack links and can be queried. Passes with zero devices (CI).
     #[test]
