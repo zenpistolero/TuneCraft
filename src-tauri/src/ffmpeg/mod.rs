@@ -95,6 +95,7 @@ pub fn is_needs_ffmpeg(error: &str) -> bool {
 
 /// A command for a child process that does not flash a console window on Windows.
 pub fn command(exe: &Path) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut c = Command::new(exe);
     #[cfg(windows)]
     {
@@ -736,3 +737,4 @@ mod tests {
         );
     }
 }
+
