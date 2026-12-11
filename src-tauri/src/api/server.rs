@@ -671,4 +671,122 @@ mod tests {
             "stopped servers stop listening"
         );
     }
+
+    /// A provider that echoes the album back as a perfect match and never uses the network.
+    struct FakeArt;
+    impl crate::coverart::ArtProvider for FakeArt {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+        fn search(
+            &self,
+            q: &crate::coverart::AlbumQuery,
+        ) -> Result<Vec<crate::coverart::Candidate>, String> {
+            Ok(vec![crate::coverart::Candidate {
+                provider: "fake".into(),
+                id: "rel-1".into(),
+                group_id: Some("grp-1".into()),
+                title: q.album.clone(),
+                artist: q.album_artist.clone(),
+                year: q.year,
+                track_count: q.tracks,
+                country: None,
+                provider_score: Some(100.0),
+                confidence: 0.0,
+                title_score: 0.0,
+                artist_score: None,
+            }])
+        }
+        fn image(
+            &self,
+            _: &crate::coverart::Candidate,
+            _: u32,
+            _: crate::coverart::Prefer,
+        ) -> Result<Option<Vec<u8>>, String> {
+            let img = image::RgbImage::from_pixel(8, 8, image::Rgb([20, 40, 80]));
+            let mut out = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new(&mut out)
+                .encode(img.as_raw(), 8, 8, image::ExtendedColorType::Rgb8)
+                .unwrap();
+            Ok(Some(out))
+        }
+    }
+
+    #[test]
+    fn fetch_art_is_refused_until_online_covers_are_on() {
+        let h = fixture("art");
+        let (code, body) = call(&h, "GET", "/v1/art", "");
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["enabled"], false);
+        assert_eq!(body["phase"], "idle");
+
+        let (code, body) = call(
+            &h,
+            "POST",
+            "/v1/art/fetch",
+            r#"{"albumArtist":"The Tests","album":"Fixtures"}"#,
+        );
+        assert_eq!(code, 403, "{body}");
+        assert!(
+            body["error"].as_str().unwrap().contains("turned off"),
+            "{body}"
+        );
+        assert_eq!(
+            call(&h, "POST", "/v1/art/fetch", r#"{"album":"Fixtures"}"#).0,
+            400
+        );
+        let (code, body) = call(
+            &h,
+            "POST",
+            "/v1/art/fetch",
+            r#"{"missing":true,"album":"Fixtures"}"#,
+        );
+        assert_eq!(code, 400, "{body}");
+
+        {
+            let mut settings = h.app().settings.lock().unwrap();
+            settings.online_art = true;
+        }
+        h.app().covers.set_provider(std::sync::Arc::new(FakeArt));
+
+        let (code, body) = call(
+            &h,
+            "POST",
+            "/v1/art/fetch",
+            r#"{"albumArtist":"The Tests","album":"No Such Album"}"#,
+        );
+        assert_eq!(code, 404, "{body}");
+
+        let (code, body) = call(
+            &h,
+            "POST",
+            "/v1/art/fetch",
+            r#"{"albumArtist":"The Tests","album":"Fixtures"}"#,
+        );
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["outcome"], "applied");
+        assert_eq!(body["hasLocal"], false);
+        assert!(body["releaseId"].as_str().is_some());
+
+        let (code, body) = call(&h, "POST", "/v1/art/fetch", r#"{"missing":true}"#);
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["started"], true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let (_, st) = call(&h, "GET", "/v1/art", "");
+            let phase = st["phase"].as_str().unwrap_or("");
+            if st["running"] == false && phase != "preparing" && phase != "fetching" {
+                assert_ne!(phase, "error", "{st}");
+                assert_eq!(st["enabled"], true);
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cover job did not finish: {st}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let (code, body) = call(&h, "POST", "/v1/art/cancel", "");
+        assert_eq!((code, body["cancelling"].as_bool()), (200, Some(true)));
+    }
 }

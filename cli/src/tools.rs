@@ -218,6 +218,20 @@ pub fn definitions() -> Vec<Value> {
                 &["name"],
             ),
         ),
+        tool(
+            "fetch_art",
+            "Look up album cover art online (MusicBrainz and the Cover Art Archive). With albumArtist and album, fetches that one album now. With missing: true, starts the background search for every album that has no cover (retryNone also searches again where an earlier search found nothing). With cancel: true, stops that search after the current album. With no arguments, returns progress and how many covers are saved. Refused while Online covers is off in the app; this tool does not turn that on. Music files are never written (images stay in the app data folder). Local art still wins for display. MusicBrainz is limited to about one request per second.",
+            obj(
+                json!({
+                    "albumArtist": {"type": "string", "description": "Album artist, together with album"},
+                    "album": {"type": "string", "description": "Album name, together with albumArtist"},
+                    "missing": {"type": "boolean", "description": "Start the background search for albums with no cover"},
+                    "retryNone": {"type": "boolean", "description": "With missing: also search albums where nothing was found before"},
+                    "cancel": {"type": "boolean", "description": "Stop the background search after the current album"},
+                }),
+                &[],
+            ),
+        ),
     ]
 }
 
@@ -382,6 +396,34 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
         ),
         "list_output_devices" => ("GET", "/v1/devices".into(), None),
         "select_output_device" => ("POST", "/v1/devices/select".into(), body()),
+        "fetch_art" => {
+            if args.get("cancel").and_then(Value::as_bool).unwrap_or(false) {
+                ("POST", "/v1/art/cancel".into(), None)
+            } else if args
+                .get("missing")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                (
+                    "POST",
+                    "/v1/art/fetch".into(),
+                    Some(json!({
+                        "missing": true,
+                        "retryNone": args.get("retryNone").and_then(Value::as_bool).unwrap_or(false),
+                    })),
+                )
+            } else if args.get("album").is_some() || args.get("albumArtist").is_some() {
+                let album = s(args, "album").ok_or("album is required with albumArtist")?;
+                let artist = s(args, "albumArtist").ok_or("albumArtist is required with album")?;
+                (
+                    "POST",
+                    "/v1/art/fetch".into(),
+                    Some(json!({ "album": album, "albumArtist": artist })),
+                )
+            } else {
+                ("GET", "/v1/art".into(), None)
+            }
+        }
         other => return Err(format!("unknown tool: {other}")),
     })
 }
@@ -494,6 +536,37 @@ mod tests {
             ("/v1/playlists/3/tracks", Some(json!({"query": "x"})))
         );
         assert!(plan("set_rating", &json!({"stars": 3})).is_err());
+        let (m, p, b) = plan(
+            "fetch_art",
+            &json!({"albumArtist": "Miles Davis", "album": "Kind of Blue"}),
+        )
+        .unwrap();
+        assert_eq!(
+            (m, p.as_str(), b),
+            (
+                "POST",
+                "/v1/art/fetch",
+                Some(json!({"album": "Kind of Blue", "albumArtist": "Miles Davis"}))
+            )
+        );
+        let (m, p, b) = plan("fetch_art", &json!({"missing": true, "retryNone": true})).unwrap();
+        assert_eq!(
+            (m, p.as_str(), b),
+            (
+                "POST",
+                "/v1/art/fetch",
+                Some(json!({"missing": true, "retryNone": true}))
+            )
+        );
+        assert_eq!(
+            plan("fetch_art", &json!({"cancel": true}))
+                .unwrap()
+                .1
+                .as_str(),
+            "/v1/art/cancel"
+        );
+        assert_eq!(plan("fetch_art", &json!({})).unwrap().1.as_str(), "/v1/art");
+        assert!(plan("fetch_art", &json!({"album": "Only"})).is_err());
     }
 
     #[test]

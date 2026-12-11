@@ -8,7 +8,8 @@
 //! does not know) go to the optional FFmpeg sidecar when it is enabled (see crate::ffmpeg):
 //! a separate process decodes to raw f32 PCM at the file's own rate and channels, and the same
 //! channel mapping and resampling follow. Without FFmpeg such a file fails with a message that
-//! starts with crate::ffmpeg::NEEDS_FFMPEG so the UI can offer to enable it.
+//! starts with crate::ffmpeg::NEEDS_FFMPEG so the UI can offer to enable it. A DRM-protected
+//! WMA or ASF file fails with crate::ffmpeg::DRM_WMA instead: nothing can decode it.
 
 use std::fs::File;
 use std::path::Path;
@@ -146,6 +147,11 @@ impl TrackSource {
         out_ch: usize,
         ffmpeg_exe: Option<&Path>,
     ) -> Result<Self, String> {
+        // DRM-protected WMA cannot be decoded by FFmpeg either, so say so instead of offering
+        // to download a decoder that would still fail.
+        if ffmpeg::prefers_ffmpeg(path) && crate::asf::is_drm_protected(path) {
+            return Err(ffmpeg::drm_message(path));
+        }
         match ffmpeg::route(path, ffmpeg_exe.is_some()) {
             Route::NeedsFfmpeg => Err(ffmpeg::needs_ffmpeg_message(path)),
             Route::Ffmpeg => Self::open_ffmpeg(path, out_rate, out_ch, ffmpeg_exe.expect("routed")),

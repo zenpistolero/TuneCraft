@@ -6,6 +6,8 @@
 //! f32 PCM on its stdout, at the file's own sample rate and channel count; the normal pipeline
 //! (channel mapping, resampler, output device) takes it from there. It is used only when symphonia
 //! cannot decode a file: WMA and ASF always, and any other file symphonia fails to open.
+//! DRM-protected WMA and ASF are recognized from the ASF header (and from FFmpeg's own refusal)
+//! and fail with a plain-language message. FFmpeg cannot unlock those either.
 //!
 //! Playback features through the sidecar: seeking restarts the process with -ss at the new
 //! position; pause just stops reading (the pipe fills and FFmpeg waits); stop and skip drop the
@@ -27,6 +29,9 @@ use crate::asf;
 
 /// Errors for files that need FFmpeg start with this, so the UI can offer to enable it.
 pub const NEEDS_FFMPEG: &str = "needs-ffmpeg";
+
+/// Errors for DRM-protected WMA/ASF start with this, so the UI can explain that they cannot be played.
+pub const DRM_WMA: &str = "drm-wma";
 
 static ACTIVE: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
 
@@ -80,17 +85,55 @@ pub fn route_after_failure(ffmpeg_available: bool) -> Route {
     }
 }
 
-/// The error text for a file that needs FFmpeg while it is not enabled.
-pub fn needs_ffmpeg_message(path: &Path) -> String {
-    let name = path.file_name().map_or_else(
+fn file_label(path: &Path) -> String {
+    path.file_name().map_or_else(
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
-    );
-    format!("{NEEDS_FFMPEG}: {name} needs FFmpeg to play (Settings > Extra formats)")
+    )
+}
+
+/// The error text for a file that needs FFmpeg while it is not enabled.
+pub fn needs_ffmpeg_message(path: &Path) -> String {
+    format!(
+        "{NEEDS_FFMPEG}: {} needs FFmpeg to play (Settings > Extra formats)",
+        file_label(path)
+    )
 }
 
 pub fn is_needs_ffmpeg(error: &str) -> bool {
     error.contains(NEEDS_FFMPEG)
+}
+
+/// Plain-language explanation for a DRM-protected WMA or ASF file.
+pub fn drm_message(path: &Path) -> String {
+    format!(
+        "{DRM_WMA}: {} is protected by DRM (Digital Rights Management) and cannot be played. The audio is locked in the file, and TuneCraft cannot unlock it.",
+        file_label(path)
+    )
+}
+
+pub fn is_drm_message(error: &str) -> bool {
+    error.contains(DRM_WMA)
+}
+
+/// True when FFmpeg's own error text says the stream is DRM-protected or encrypted.
+pub fn mentions_drm(stderr: &str) -> bool {
+    let t = stderr.to_ascii_lowercase();
+    t.contains("drm") || t.contains("encrypted content") || t.contains("content encryption")
+}
+
+/// The error to show when a decode produced no audio. DRM refusals from FFmpeg become [drm_message].
+pub fn decode_failure_message(path: &Path, ffmpeg_stderr: &str, fallback: &str) -> String {
+    if mentions_drm(ffmpeg_stderr) {
+        return drm_message(path);
+    }
+    let name = file_label(path);
+    let tail = ffmpeg_stderr.trim();
+    if tail.is_empty() {
+        format!("{name}: {fallback}")
+    } else {
+        format!("{name}: {tail}")
+    }
 }
 
 /// A command for a child process that does not flash a console window on Windows.
@@ -492,15 +535,7 @@ impl Stream {
             .lock()
             .map(|t| t.trim().to_string())
             .unwrap_or_default();
-        let name = self
-            .path
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        if tail.is_empty() {
-            format!("{name}: {fallback}")
-        } else {
-            format!("{name}: {tail}")
-        }
+        decode_failure_message(&self.path, &tail, fallback)
     }
 
     pub fn channels(&self) -> usize {
@@ -577,6 +612,25 @@ mod tests {
         assert_eq!(route_after_failure(false), Route::NeedsFfmpeg);
         assert!(is_needs_ffmpeg(&needs_ffmpeg_message(wma)));
         assert!(!is_needs_ffmpeg("skipped x.mp3: no such file"));
+        let drm = drm_message(wma);
+        assert!(is_drm_message(&drm), "{drm}");
+        assert!(!is_needs_ffmpeg(&drm));
+        assert_eq!(
+            decode_failure_message(wma, "DRM protected stream detected", "no audio"),
+            drm
+        );
+        assert_eq!(
+            decode_failure_message(wma, "[asf] Encrypted content, not supported\n", "no audio"),
+            drm
+        );
+        assert_eq!(
+            decode_failure_message(mp3, "Invalid data found when processing input", "no audio"),
+            "a.mp3: Invalid data found when processing input"
+        );
+        assert_eq!(
+            decode_failure_message(mp3, "  ", "FFmpeg produced no audio"),
+            "a.mp3: FFmpeg produced no audio"
+        );
     }
 
     #[test]
@@ -588,6 +642,26 @@ mod tests {
         std::fs::write(&wma, b"whatever").unwrap();
         let e = TrackSource::open_with(&wma, 44100, 2, None).err().unwrap();
         assert!(is_needs_ffmpeg(&e), "{e}");
+        // A DRM-protected WMA is explained in plain language, with or without FFmpeg.
+        let protected = dir.join("locked.wma");
+        std::fs::write(
+            &protected,
+            crate::asf::testing::Builder {
+                content_encryption: true,
+                ..crate::asf::testing::Builder::default()
+            }
+            .build(),
+        )
+        .unwrap();
+        let e = TrackSource::open_with(&protected, 44100, 2, None)
+            .err()
+            .unwrap();
+        assert!(is_drm_message(&e), "{e}");
+        assert!(!is_needs_ffmpeg(&e), "{e}");
+        let e = TrackSource::open_with(&protected, 44100, 2, Some(Path::new("ffmpeg")))
+            .err()
+            .unwrap();
+        assert!(is_drm_message(&e), "{e}");
         // Not audio at all and no FFmpeg: also offered, since FFmpeg might know the format.
         let junk = dir.join("song.mka");
         std::fs::write(&junk, b"not audio").unwrap();

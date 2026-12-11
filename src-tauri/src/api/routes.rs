@@ -124,6 +124,12 @@ fn route(app: &App, req: &Req) -> R {
         }
         ("GET", ["devices"]) => devices(app),
         ("POST", ["devices", "select"]) => select_device(app, b),
+        ("GET", ["art"]) => art_status(app),
+        ("POST", ["art", "fetch"]) => art_fetch(app, b),
+        ("POST", ["art", "cancel"]) => {
+            crate::coverart::cancel_cover_job(app);
+            Ok(json!({ "ok": true, "cancelling": true }))
+        }
         _ => Err(err(
             404,
             format!("no such endpoint: {} {}", req.method, req.path),
@@ -601,6 +607,76 @@ fn playlist_tracks(app: &App, id: &str, q: &HashMap<String, String>) -> R {
         "offset": offset,
         "tracks": db.source_page(&source, offset, limit)?,
     }))
+}
+
+// ----- online cover art -----
+
+fn art_status(app: &App) -> R {
+    let enabled = app
+        .settings
+        .lock()
+        .map_err(|_| err(500, "settings lock poisoned"))?
+        .online_art;
+    let job = crate::coverart::job_status(app).map_err(|e| err(500, e))?;
+    let mut v = serde_json::to_value(job).map_err(ser)?;
+    v["enabled"] = json!(enabled);
+    Ok(v)
+}
+
+fn art_fetch(app: &App, b: &Value) -> R {
+    let missing = b.get("missing").and_then(Value::as_bool).unwrap_or(false);
+    let album = b
+        .get("album")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let artist = b
+        .get("albumArtist")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if missing && (album.is_some() || artist.is_some()) {
+        return Err(err(
+            400,
+            "missing looks up every album with no cover; do not also name one album",
+        ));
+    }
+    if missing {
+        let retry = b.get("retryNone").and_then(Value::as_bool).unwrap_or(false);
+        crate::coverart::start_cover_job(app, None, retry).map_err(art_err)?;
+        return Ok(json!({ "started": true, "retryNone": retry }));
+    }
+    match (artist, album) {
+        (Some(artist), Some(album)) => {
+            let r = crate::coverart::fetch_one_album(app, artist, album).map_err(art_err)?;
+            Ok(json!({
+                "albumArtist": r.album_artist,
+                "album": r.album,
+                "hasLocal": r.has_local,
+                "outcome": r.outcome,
+                "confidence": r.confidence,
+                "releaseId": r.release_id,
+                "status": r.status,
+            }))
+        }
+        (None, None) => Err(err(
+            400,
+            "name an album (albumArtist and album) or send {\"missing\": true} to look up every album that has no cover",
+        )),
+        _ => Err(err(400, "albumArtist and album are both required")),
+    }
+}
+
+fn art_err(msg: String) -> ApiErr {
+    if msg.contains("turned off") {
+        err(403, msg)
+    } else if msg.starts_with("no album ") {
+        err(404, msg)
+    } else if msg.contains("already running") {
+        err(409, msg)
+    } else {
+        err(400, msg)
+    }
 }
 
 // ----- output devices -----

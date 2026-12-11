@@ -51,6 +51,10 @@ tunecraft playlist list | show <id|name> | create <name> [--query text] | add <i
 tunecraft playlist create "Best of" --smart @rules.json
 tunecraft playlist rules <id|name> @rules.json | rename | delete
 tunecraft devices | devices select "Speakers (Realtek)" [--force]
+tunecraft fetch-art                       progress of online cover lookup
+tunecraft fetch-art --album "Kind of Blue" --artist "Miles Davis"
+tunecraft fetch-art --missing [--retry]   background search for albums with no cover
+tunecraft fetch-art --cancel
 tunecraft events                          prints playback changes as JSON lines
 tunecraft mcp                             the MCP server (below)
 ```
@@ -75,7 +79,9 @@ Exit codes: 0 ok, 1 the app refused or failed, 2 the app cannot be found (not ru
 
 **Cursor** (`~/.cursor/mcp.json` or the project's `.cursor/mcp.json`): the same `mcpServers` block. For another data folder add `"env": { "TUNECRAFT_DATA_DIR": "..." }`.
 
-Tools (26): `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `get_queue`, `queue_add`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_output_devices`, `select_output_device`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
+Tools (27): `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `get_queue`, `queue_add`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
+
+`fetch_art` looks up covers from MusicBrainz and the Cover Art Archive. With no arguments it returns progress. `albumArtist` and `album` fetch that album now. `missing: true` starts the background search for albums that have no cover (`retryNone` searches again where an earlier search found nothing). `cancel: true` stops that search after the current album. It is refused while Online covers is off in the app, and it does not turn that setting on. The same one-request-per-second MusicBrainz limit applies. Images are cached in the app data folder; music files are never written, and local art still wins for display.
 
 ## HTTP API
 
@@ -107,6 +113,11 @@ Base `http://127.0.0.1:<port>/v1`, JSON in and out, `Authorization: Bearer <toke
 | DELETE `/playlists/{id}/tracks` | `{"positions":[0,3]}` | |
 | GET `/devices` | | outputs, with `isHdmi`, the saved `selected` and the `active` one |
 | POST `/devices/select` | `{"name":"Speakers","force":false}` (`null` = system default) | refuses HDMI-like outputs unless `force` |
+| GET `/art` | | whether Online covers is on, the job progress, and how many covers are saved, waiting, not found or rejected |
+| POST `/art/fetch` | `{"albumArtist","album"}` or `{"missing":true,"retryNone":false}` | look up one album now, or start the background search for albums with no cover |
+| POST `/art/cancel` | | stop that search after the album it is on |
+
+`/art/fetch` returns 403 while Online covers is off (it does not turn the setting on), 404 when the named album is not in the library, and 409 when a search is already running. One album returns `{outcome, confidence, releaseId, hasLocal, status}` where `outcome` is `applied` (confident match, saved), `review` (likely match, waiting in the app) or `none`. A `missing` request returns immediately with `{started: true}`; poll `GET /art` for progress. MusicBrainz stays at about one request per second. Downloaded images stay in the app data folder. Music files are never written, and an album that already has local art still shows that art (`hasLocal: true`).
 
 PUT is accepted wherever POST sets a value.
 
