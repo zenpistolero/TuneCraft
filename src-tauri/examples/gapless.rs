@@ -33,6 +33,11 @@ fn main() {
         std::process::exit(2);
     }
 
+    // TUNECRAFT_FFMPEG=<path to ffmpeg> lets WMA and other FFmpeg-only files play.
+    if let Ok(p) = std::env::var("TUNECRAFT_FFMPEG") {
+        tunecraft_lib::ffmpeg::set_active(Some(p.into()));
+    }
+
     // Never play through HDMI (the monitor): pick a non-HDMI device unless one is named.
     let device = device.or_else(tunecraft_lib::audio::first_non_hdmi_device);
     let Some(device) = device else {

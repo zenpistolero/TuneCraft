@@ -123,6 +123,10 @@ pub fn find_folder_image(dir: &Path) -> Option<PathBuf> {
 
 /// The front cover (or else the first picture) embedded in a music file's tags.
 fn embedded_picture(path: &Path) -> Option<Vec<u8>> {
+    if crate::ffmpeg::prefers_ffmpeg(path) {
+        // WMA/ASF: lofty cannot read them; the project's ASF reader finds WM/Picture.
+        return crate::asf::picture(path);
+    }
     let tagged = lofty::read_from_path(path).ok()?;
     let pictures: Vec<_> = tagged.tags().iter().flat_map(|t| t.pictures()).collect();
     let pic = pictures

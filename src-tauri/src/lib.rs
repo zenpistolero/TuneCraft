@@ -7,6 +7,8 @@
 //! - [audio]: gapless playback engine, output devices and device fallback
 //! - [library]: folder scanning (lofty tags, incremental, parallel)
 //! - [db]: SQLite track index, user data, albums, playlists, full-text search, migrations
+//! - [asf]: reader for WMA/ASF tags and properties (lofty has no ASF support)
+//! - [ffmpeg]: optional FFmpeg sidecar decoder for formats symphonia cannot play (never bundled)
 //! - [hash]: audio-content hashes that let play history follow files that are moved or renamed
 //! - [art]: album cover art and the thumbnail cache
 //! - [stats]: play and skip counting
@@ -16,8 +18,10 @@
 
 mod api;
 pub mod art;
+pub mod asf;
 pub mod audio;
 pub mod db;
+pub mod ffmpeg;
 pub mod hash;
 pub mod library;
 pub mod settings;
@@ -53,6 +57,9 @@ struct App {
     hashing: AtomicBool,
     /// (done, total) of the running hash pass.
     hash_progress: Mutex<Option<(usize, usize)>>,
+    /// The FFmpeg download is running.
+    ffmpeg_installing: AtomicBool,
+    ffmpeg_cancel: AtomicBool,
     /// The local agent API server, while it is switched on.
     api: Mutex<Option<api::server::Server>>,
     /// Why the API could not start (a port in use, for example).
@@ -82,6 +89,8 @@ impl App {
             hash_progress: Mutex::new(None),
             api: Mutex::new(None),
             api_error: Mutex::new(None),
+            ffmpeg_installing: AtomicBool::new(false),
+            ffmpeg_cancel: AtomicBool::new(false),
         }
     }
 
@@ -572,8 +581,112 @@ fn source_page(
 fn source_play(app: State<App>, source: Source, offset: i64) -> Result<(), String> {
     let paths = app.db()?.source_paths_from(&source, offset)?;
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    // A WMA as the first track with FFmpeg off: say so now (the UI offers to enable it) instead of
+    // silently starting on the next track.
+    if ffmpeg::active().is_none()
+        && let Some(first) = paths.first().filter(|p| ffmpeg::prefers_ffmpeg(p))
+    {
+        return Err(ffmpeg::needs_ffmpeg_message(first));
+    }
     app.note_user_skip();
     app.with_engine(|e| e.play(paths, 0.0))
+}
+
+/// What the Settings page shows about the optional FFmpeg decoder.
+#[tauri::command]
+fn ffmpeg_status(app: State<App>) -> ffmpeg::setup::Status {
+    let settings = app.settings.lock().map(|s| s.clone()).unwrap_or_default();
+    ffmpeg::setup::status(
+        &settings,
+        &app.data_dir,
+        app.ffmpeg_installing.load(Ordering::SeqCst),
+    )
+}
+
+/// Downloads, checks and unpacks FFmpeg on a background thread and then turns it on. Progress
+/// arrives as "ffmpeg-progress" events (phase downloading, verifying, extracting, done or error).
+#[tauri::command]
+fn ffmpeg_install(handle: tauri::AppHandle, app: State<App>) -> Result<(), String> {
+    if app.ffmpeg_installing.swap(true, Ordering::SeqCst) {
+        return Err("FFmpeg is already being downloaded".into());
+    }
+    app.ffmpeg_cancel.store(false, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let app = handle.state::<App>();
+        let report = |phase: &str, done: u64, total: u64, message: Option<String>| {
+            let _ = handle.emit("ffmpeg-progress", serde_json::json!({ "phase": phase, "done": done, "total": total, "message": message }));
+        };
+        let result = ffmpeg::install::install(&app.data_dir, &app.ffmpeg_cancel, &|p| {
+            report(p.phase, p.done, p.total, None)
+        });
+        let outcome = result.and_then(|_| {
+            let mut s = app
+                .settings
+                .lock()
+                .map_err(|_| "settings lock poisoned".to_string())?;
+            s.ffmpeg_source = Some("managed".into());
+            s.save(&app.data_dir)?;
+            ffmpeg::setup::apply(&s, &app.data_dir);
+            Ok(())
+        });
+        app.ffmpeg_installing.store(false, Ordering::SeqCst);
+        match outcome {
+            Ok(()) => report("done", 1, 1, None),
+            Err(e) => report("error", 0, 0, Some(e)),
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn ffmpeg_cancel(app: State<App>) {
+    app.ffmpeg_cancel.store(true, Ordering::SeqCst);
+}
+
+/// Turns the FFmpeg fallback off and deletes the downloaded copy. Playback stops first (a running
+/// ffmpeg.exe cannot be deleted).
+#[tauri::command]
+fn ffmpeg_remove(app: State<App>) -> Result<(), String> {
+    if app.ffmpeg_installing.load(Ordering::SeqCst) {
+        return Err("wait for the download to finish or cancel it".into());
+    }
+    ffmpeg::set_active(None);
+    if let Ok(slot) = app.player.lock()
+        && let Some(engine) = slot.as_ref()
+    {
+        engine.stop();
+    }
+    ffmpeg::install::remove(&app.data_dir)?;
+    let mut s = app.settings.lock().map_err(|_| "settings lock poisoned")?;
+    if s.ffmpeg_source.as_deref() == Some("managed") {
+        s.ffmpeg_source = None;
+    }
+    s.save(&app.data_dir)?;
+    ffmpeg::setup::apply(&s, &app.data_dir);
+    Ok(())
+}
+
+/// Chooses where FFmpeg comes from: None (off), "managed", "system" or "custom" with a path.
+#[tauri::command]
+fn ffmpeg_use(
+    app: State<App>,
+    source: Option<String>,
+    custom_path: Option<String>,
+) -> Result<(), String> {
+    let mut s = app.settings.lock().map_err(|_| "settings lock poisoned")?;
+    let chosen = ffmpeg::setup::choose(s.clone(), &app.data_dir, source, custom_path)?;
+    chosen.save(&app.data_dir)?;
+    ffmpeg::setup::apply(&chosen, &app.data_dir);
+    *s = chosen;
+    Ok(())
+}
+
+/// "Don't ask again" for the dialog that offers to enable FFmpeg.
+#[tauri::command]
+fn ffmpeg_dont_ask(app: State<App>, value: bool) -> Result<(), String> {
+    let mut s = app.settings.lock().map_err(|_| "settings lock poisoned")?;
+    s.ffmpeg_dont_ask = value;
+    s.save(&app.data_dir)
 }
 
 #[tauri::command]
@@ -757,6 +870,12 @@ pub fn run() {
             };
             std::fs::create_dir_all(&data_dir)?;
             app.manage(App::new(data_dir));
+            {
+                let app = app.state::<App>();
+                if let Ok(s) = app.settings.lock() {
+                    ffmpeg::setup::apply(&s, &app.data_dir);
+                }
+            }
             let handle = app.handle().clone();
             api_apply(&handle);
             restart_watcher(&handle);
@@ -782,6 +901,12 @@ pub fn run() {
             audio_devices,
             get_settings,
             app_info,
+            ffmpeg_status,
+            ffmpeg_install,
+            ffmpeg_cancel,
+            ffmpeg_remove,
+            ffmpeg_use,
+            ffmpeg_dont_ask,
             orphan_count,
             purge_orphans,
             relink_log,

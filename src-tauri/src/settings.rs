@@ -16,6 +16,13 @@ pub struct Settings {
     pub api_enabled: bool,
     /// Port of the local agent API; 0 means the default (7766).
     pub api_port: u16,
+    /// Where the optional FFmpeg fallback decoder comes from: "managed" (downloaded into the app
+    /// data folder), "system" (the first ffmpeg on the PATH) or "custom" (ffmpeg_custom_path).
+    /// None means extra formats are off.
+    pub ffmpeg_source: Option<String>,
+    pub ffmpeg_custom_path: Option<String>,
+    /// "Don't ask again": do not offer to enable FFmpeg when a file needs it.
+    pub ffmpeg_dont_ask: bool,
 }
 
 fn file(dir: &Path) -> PathBuf {
@@ -51,6 +58,9 @@ mod tests {
             library_folder: None,
             api_enabled: true,
             api_port: 7801,
+            ffmpeg_source: Some("managed".into()),
+            ffmpeg_custom_path: None,
+            ffmpeg_dont_ask: true,
         };
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), s);

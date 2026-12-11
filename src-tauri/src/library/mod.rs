@@ -21,7 +21,7 @@ use crate::db::{Db, Track};
 /// File extensions that are scanned (the list in docs/FORMATS.md).
 pub const EXTENSIONS: &[&str] = &[
     "mp3", "m4a", "aac", "flac", "ogg", "oga", "wav", "aif", "aiff", "aifc", "caf", "mka", "mkv",
-    "webm",
+    "webm", "wma", "asf",
 ];
 
 /// Containers lofty cannot read tags from; they are indexed by file name only.
@@ -171,7 +171,19 @@ fn read_track(f: &Found) -> Option<Track> {
         ..Track::default()
     };
     if NAME_ONLY.contains(&ext.as_str()) {
-        return Some(track);
+        // No tag reader for these containers; ffprobe fills them in when FFmpeg is enabled.
+        return Some(
+            crate::ffmpeg::active()
+                .and_then(|exe| read_probed(&exe, path, track.clone()))
+                .unwrap_or(track),
+        );
+    }
+
+    // lofty has no ASF support: WMA files are read with the project's own ASF header reader.
+    if matches!(ext.as_str(), "wma" | "asf") {
+        // If the header cannot be parsed, ffprobe (when FFmpeg is enabled) may still know the file.
+        return read_asf(path, track.clone())
+            .or_else(|| crate::ffmpeg::active().and_then(|exe| read_probed(&exe, path, track)));
     }
 
     // read_from_path opens the file read-only.
@@ -226,6 +238,54 @@ fn read_track(f: &Found) -> Option<Track> {
         .or_else(|| props.overall_bitrate())
         .map(i64::from);
     track.codec = Some(codec_name(tagged.file_type(), &ext));
+    Some(track)
+}
+
+/// Fills a track from an ASF file's header. None when the header is damaged.
+fn read_asf(path: &Path, mut track: Track) -> Option<Track> {
+    let i = crate::asf::read(path).ok()?;
+    track.title = i.title.or(track.title);
+    track.artist = i.artist;
+    track.album = i.album;
+    track.album_artist = i.album_artist;
+    track.genre = i.genre;
+    track.composer = i.composer;
+    track.comment = i.comment;
+    track.grouping = i.grouping;
+    track.year = i.year;
+    track.track_no = i.track_no;
+    track.disc_no = i.disc_no;
+    track.bpm = i.bpm;
+    track.seed_rating = i.rating;
+    track.duration_ms = i.duration_ms;
+    track.sample_rate = i.sample_rate;
+    track.channels = i.channels;
+    track.bit_depth = i.bit_depth;
+    track.bitrate = i.bitrate;
+    track.has_art = i.has_art;
+    track.codec = i.codec.or(track.codec);
+    Some(track)
+}
+
+/// Fills a track from ffprobe's answer. None when ffprobe is not available or finds no audio.
+fn read_probed(exe: &Path, path: &Path, mut track: Track) -> Option<Track> {
+    let p = crate::ffmpeg::probe_tags(exe, path)?;
+    track.title = p.title.or(track.title);
+    track.artist = p.artist;
+    track.album = p.album;
+    track.album_artist = p.album_artist;
+    track.genre = p.genre;
+    track.composer = p.composer;
+    track.comment = p.comment;
+    track.year = p.year;
+    track.track_no = p.track_no;
+    track.disc_no = p.disc_no;
+    track.duration_ms = p.duration_ms;
+    track.sample_rate = p.sample_rate;
+    track.channels = p.channels;
+    track.bit_depth = p.bit_depth;
+    track.bitrate = p.bitrate;
+    track.codec = p.codec.or(track.codec);
     Some(track)
 }
 
@@ -380,6 +440,51 @@ mod tests {
         // A missing folder is an error and leaves the library alone.
         assert!(scan(&mut db, &dir.join("gone"), &quiet).is_err());
         assert_eq!(db.count("").unwrap(), 2);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn wma_files_are_indexed_with_their_tags() {
+        use crate::asf::testing::*;
+        let dir = std::env::temp_dir().join(format!("tunecraft-scan-wma-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let b = Builder {
+            title: "Wma Song",
+            extra: vec![
+                ("WM/AlbumArtist", 0, utf16z("Wma Band")),
+                ("WM/TrackNumber", 3, 4u32.to_le_bytes().to_vec()),
+                ("WM/SharedUserRating", 3, 99u32.to_le_bytes().to_vec()),
+            ],
+            library: vec![(
+                "WM/Picture",
+                1,
+                picture_value(3, &[0xFF, 0xD8, 0xFF, 0xE0, 0, 0]),
+            )],
+            format_tag: 0x0163,
+            ..Builder::default()
+        };
+        std::fs::write(dir.join("one.wma"), b.build()).unwrap();
+        std::fs::write(dir.join("broken.wma"), b"not an asf file").unwrap();
+        let mut db = Db::open_memory().unwrap();
+        let s = scan(&mut db, &dir, &|_| {}).unwrap();
+        assert_eq!((s.added, s.failed), (1, 1));
+        let rows = db.page("", &[], 0, 10).unwrap();
+        let r = &rows[0];
+        assert_eq!(r.title.as_deref(), Some("Wma Song"));
+        assert_eq!(
+            (r.album.as_deref(), r.album_artist.as_deref()),
+            (Some("An Album"), Some("Wma Band"))
+        );
+        assert_eq!(
+            (r.track_no, r.rating, r.has_art),
+            (Some(4), Some(100), true)
+        );
+        assert_eq!(
+            (r.codec.as_deref(), r.sample_rate, r.channels, r.duration_ms),
+            (Some("WMA Lossless"), Some(44100), Some(2), Some(10_000))
+        );
+        assert_eq!(db.count("wma song").unwrap(), 1);
         std::fs::remove_dir_all(dir).ok();
     }
 }

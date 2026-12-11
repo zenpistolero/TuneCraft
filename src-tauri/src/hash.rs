@@ -44,13 +44,31 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The audio-content hash (128 bits, as 32 hex digits) of one file.
 pub fn audio_hash(path: &Path) -> Result<String, HashError> {
-    let file =
+    let mut file =
         File::open(path).map_err(|e| HashError::Unavailable(format!("{}: {e}", path.display())))?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
     let mut hasher = blake3::Hasher::new();
+
+    // WMA and other ASF files: hash the Data Object payload (packets), which holds no tags.
+    let mut magic = [0u8; 16];
+    let got = file.read(&mut magic).unwrap_or(0);
+    if crate::asf::is_asf(&magic[..got]) {
+        return match crate::asf::for_each_payload_chunk(path, |chunk| {
+            hasher.update(chunk);
+        }) {
+            Ok(()) if hasher.count() > 0 => Ok(hex(&hasher.finalize().as_bytes()[..16])),
+            Ok(()) => Err(HashError::Unreadable(format!(
+                "{}: no audio data",
+                path.display()
+            ))),
+            Err(e) => Err(HashError::Unreadable(format!("{}: {e}", path.display()))),
+        };
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| HashError::Unavailable(e.to_string()))?;
 
     if matches!(ext.as_deref(), Some("caf" | "mka" | "mkv" | "webm")) {
         // No demuxer for these: hash the whole file.
@@ -393,6 +411,39 @@ mod tests {
         bytes.extend(std::fs::read(&a).unwrap());
         std::fs::write(&c, bytes).unwrap();
         assert_eq!(audio_hash(&c).unwrap(), ha, "ID3 in front of RIFF");
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn wma_hash_covers_the_data_object_only() {
+        use crate::asf::testing::*;
+        let d = temp("wma");
+        let a = Builder::default();
+        let b = Builder {
+            title: "Retitled",
+            artist: "Someone else",
+            extra: vec![("WM/Genre", 0, utf16z("Jazz"))],
+            ..Builder::default()
+        };
+        let c = Builder {
+            packets: vec![7u8; 4000],
+            ..Builder::default()
+        };
+        let (pa, pb, pc) = (d.join("a.wma"), d.join("b.wma"), d.join("c.wma"));
+        std::fs::write(&pa, a.build()).unwrap();
+        std::fs::write(&pb, b.build()).unwrap();
+        std::fs::write(&pc, c.build()).unwrap();
+        let ha = audio_hash(&pa).unwrap();
+        assert_eq!(ha.len(), 32);
+        assert_eq!(ha, audio_hash(&pb).unwrap(), "tags are not hashed");
+        assert_ne!(
+            ha,
+            audio_hash(&pc).unwrap(),
+            "different audio, different hash"
+        );
+        let renamed = d.join("elsewhere.wma");
+        std::fs::rename(&pa, &renamed).unwrap();
+        assert_eq!(audio_hash(&renamed).unwrap(), ha, "renames do not matter");
         std::fs::remove_dir_all(d).ok();
     }
 

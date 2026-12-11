@@ -69,6 +69,21 @@ Every action that changes files gets a dry-run preview (before/after), a journal
 - **Scheduled DB backup:** a compressed (zip or zstd) SQLite online backup, with rotation (keep N). It is off by default, since the app otherwise never writes into the music folder. The user can opt in to a destination inside the music folder, or choose any other folder.
 - **User-data export/import:** a portable JSON or CSV file of ratings, favorites, plays and custom fields, keyed by path (with a tag-based match as a fallback), so user data survives a fresh install or moved files.
 
+### Safety level for file changes (planned)
+A setting that applies to every action that changes files (tags, renames, moves, tag writeback). Three choices:
+1. **Without a net:** change in place and write a log only.
+2. **Keep the old data available (default):** save the original tags and names to an undo manifest, with one-click undo.
+3. **Full journaling:** also keep a copy of each original file before changing it, with rotation and a size cap, plus a full undo history.
+
+## Skins and layouts (planned, not started)
+Playback and library logic stay behind the Rust API, so skins are layouts only. We copy layouts, never assets or names.
+- **Apple-style skin**, following Apple's published design guidance.
+- **MusicBee-style skin** as the main alternate for PC and Linux (the first one Chris wants after the default).
+- **Modernized Winamp-style skin**, later.
+
+## First toolbar (planned, not started)
+Previous, play/pause, next; shuffle and repeat; now-playing cover, title and artist with a seek bar, elapsed and total times, and rating stars; volume with an output-device picker; a Songs / Albums / Playlists view switcher; search; settings.
+
 ## Audio analysis: BPM and key detection (planned)
 Planned only, nothing here is built yet.
 - **Background job** that analyzes tracks with no BPM or key tag. We write our own implementation of published methods: onset detection plus tempo autocorrelation for BPM, and chroma plus key-profile matching for key.
@@ -99,7 +114,8 @@ One page, many tabs, kept simple. Planned tabs: General, Library, Organization l
 - **Licensing:** prefer a pure-Rust MIT or BSD implementation. `rusty-chromaprint` (MIT) is a port of Chromaprint; because the original Chromaprint library is LGPL-2.1, check where the port's code comes from before depending on it. Linking libchromaprint itself (LGPL-2.1) is acceptable only if needed, and only dynamically linked. Writing our own implementation from the published algorithm is the fallback.
 - **AcoustID web service:** needs an application API key and has its own terms (free for non-commercial use, a rate limit of about 3 requests per second); only fingerprints and durations are sent, never audio.
 
-## Optional FFmpeg fallback decoder (planned)
+## Optional FFmpeg fallback decoder (built, opt-in)
+Status: built. Settings can download a checksum-verified static build into the app data folder (or use one on the PATH or a chosen path), playing a WMA without it offers to download it, WMA tags and art come from our own ASF reader, and DRM-protected WMA files are skipped (they cannot be decoded). Original plan:
 Chris's library has about 17,900 WMA files (84 GB, 528 of them WMA Lossless) that symphonia cannot decode, and he is keeping them as WMA. They need to be playable without changing TuneCraft's MIT license.
 - **Opt-in, never bundled.** Settings button "Enable extra formats (FFmpeg)" downloads an official static FFmpeg build on demand (gyan.dev or BtbN on Windows, the equivalent official builds on macOS and Linux), verifies its checksum, and stores it in the app data directory. Nothing FFmpeg is shipped with TuneCraft, so TuneCraft stays MIT (the same approach Audacity uses).
 - **Sidecar process.** FFmpeg runs as a separate process that decodes to PCM and streams it to the existing cpal output. It is used only when symphonia cannot decode a file, so everything symphonia handles keeps the normal gapless path. Gapless and seeking across the sidecar need a design pass.
@@ -113,6 +129,7 @@ Chris's library has about 17,900 WMA files (84 GB, 528 of them WMA Lossless) tha
 
 ## Non-goals (for now)
 iPhone sync, streaming-service playback and DRM (Digital Rights Management), video, a store.
+
 
 
 

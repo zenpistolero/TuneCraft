@@ -6,6 +6,8 @@ import { AgentPanel } from "./AgentPanel";
 import { AlbumGrid } from "./AlbumGrid";
 import { SmartEditor } from "./SmartEditor";
 import { TrackTable, clock } from "./TrackTable";
+import { FfmpegPrompt } from "./FfmpegPrompt";
+import { SettingsDialog } from "./SettingsDialog";
 import type {
   AlbumRow,
   AppInfo,
@@ -18,6 +20,7 @@ import type {
   SmartRules,
   Source,
 } from "./types";
+import { NEEDS_FFMPEG } from "./types";
 import "./App.css";
 
 type View =
@@ -52,10 +55,26 @@ function App() {
   const [editingRules, setEditingRules] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const viewKey = useRef("");
+  const [showSettings, setShowSettings] = useState(false);
+  // A play request that needs FFmpeg while it is off: the dialog offers to enable it, then replays it.
+  const [ffmpegPrompt, setFfmpegPrompt] = useState<{ file: string | null; retry: [string, Record<string, unknown> | undefined] | null } | null>(null);
+  const lastPrompted = useRef("");
+  const askFfmpegRef = useRef<(m: string, r: [string, Record<string, unknown> | undefined] | null) => void>(() => {});
 
   const fail = (e: unknown) => setError(String(e));
+  const askFfmpeg = (message: string, retry: [string, Record<string, unknown> | undefined] | null) => {
+    if (settings.ffmpegDontAsk) {
+      setError(message);
+      return;
+    }
+    const m = message.match(new RegExp(NEEDS_FFMPEG + ": (.*?) needs FFmpeg"));
+    setFfmpegPrompt({ file: m ? m[1] : null, retry });
+  };
+  askFfmpegRef.current = askFfmpeg;
   const run = (cmd: string, args?: Record<string, unknown>) =>
-    invoke(cmd, args).then(() => setError(null)).catch(fail);
+    invoke(cmd, args)
+      .then(() => setError(null))
+      .catch((e) => (String(e).includes(NEEDS_FFMPEG) ? askFfmpeg(String(e), [cmd, args]) : fail(e)));
   const refreshPlaylists = () => invoke<PlaylistInfo[]>("playlists").then(setPlaylists).catch(fail);
 
   useEffect(() => localStorage.setItem("tc.albumSort", albumSort), [albumSort]);
@@ -64,7 +83,17 @@ function App() {
     invoke<Settings>("get_settings").then(setSettings).catch(fail);
     invoke<AudioDevice[]>("audio_devices").then(setDevices).catch(fail);
     refreshPlaylists();
-    const poll = () => invoke<PlayerStatus>("status").then(setStatus).catch(() => {});
+    const poll = () =>
+      invoke<PlayerStatus>("status")
+        .then((s) => {
+          setStatus(s);
+          // A file in the middle of the queue needed FFmpeg and was skipped: offer it once per file.
+          if (s.error && s.error.includes(NEEDS_FFMPEG) && s.error !== lastPrompted.current) {
+            lastPrompted.current = s.error;
+            askFfmpegRef.current(s.error, null);
+          }
+        })
+        .catch(() => {});
     const pollInfo = () => invoke<AppInfo>("app_info").then(setInfo).catch(() => {});
     poll();
     pollInfo();
@@ -243,6 +272,7 @@ function App() {
         <button onClick={scan} disabled={!settings.libraryFolder || progress !== null}>
           Scan
         </button>
+        <button onClick={() => setShowSettings(true)} title="Settings, including extra formats (FFmpeg)">Settings</button>
         <input className="search" type="search" placeholder="Search" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} />
         <select value={settings.audioDevice ?? ""} onChange={(e) => chooseDevice(e.target.value)}>
           <option value="">Default output</option>
@@ -422,9 +452,32 @@ function App() {
           <input type="range" min={0} max={1} step={0.05} defaultValue={1} onChange={(e) => run("set_volume", { volume: Number(e.target.value) })} />
         </label>
       </footer>
+      {showSettings && (
+        <SettingsDialog
+          onClose={() => {
+            setShowSettings(false);
+            invoke<Settings>("get_settings").then(setSettings).catch(fail);
+          }}
+        />
+      )}
+      {ffmpegPrompt && (
+        <FfmpegPrompt
+          fileName={ffmpegPrompt.file}
+          onClose={() => {
+            setFfmpegPrompt(null);
+            invoke<Settings>("get_settings").then(setSettings).catch(fail);
+          }}
+          onEnabled={() => {
+            const retry = ffmpegPrompt.retry;
+            setFfmpegPrompt(null);
+            if (retry) run(retry[0], retry[1]);
+          }}
+        />
+      )}
     </div>
   );
 }
 
 export default App;
+
 

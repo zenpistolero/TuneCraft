@@ -3,6 +3,12 @@
 //! symphonia decodes (with its default gapless trimming of encoder delay and padding on, so MP3
 //! with a LAME header and iTunes-style AAC lose their padding), channels are mapped to the output
 //! layout, and rubato resamples when the file rate differs from the device rate.
+//!
+//! Files symphonia cannot decode (WMA and ASF always, anything else whose container or codec it
+//! does not know) go to the optional FFmpeg sidecar when it is enabled (see crate::ffmpeg):
+//! a separate process decodes to raw f32 PCM at the file's own rate and channels, and the same
+//! channel mapping and resampling follow. Without FFmpeg such a file fails with a message that
+//! starts with crate::ffmpeg::NEEDS_FFMPEG so the UI can offer to enable it.
 
 use std::fs::File;
 use std::path::Path;
@@ -17,15 +23,95 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
+use crate::ffmpeg::{self, Route};
+
 /// Frames per resampler call.
 const RESAMPLE_CHUNK: usize = 1024;
+/// Frames read from the FFmpeg pipe per step.
+const FFMPEG_CHUNK: usize = 4096;
 
-/// A decodable track whose output matches the audio device.
-pub struct TrackSource {
+/// The symphonia side of a track.
+struct SymBackend {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
     time_base: Option<TimeBase>,
+}
+
+/// What one step of a backend produced.
+enum Fetch {
+    /// Decoded frames (channel count, frame count) are in the scratch buffer.
+    Frames(usize, usize),
+    /// Nothing usable in this packet; try again.
+    Skip,
+    Eof,
+}
+
+impl SymBackend {
+    fn next(&mut self, decoded: &mut Vec<f32>) -> Result<Fetch, String> {
+        let packet = match self.format.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) | Err(SymError::ResetRequired) => return Ok(Fetch::Eof),
+            Err(e) => return Err(e.to_string()),
+        };
+        if packet.track_id != self.track_id {
+            return Ok(Fetch::Skip);
+        }
+        let buf = match self.decoder.decode(&packet) {
+            Ok(b) => b,
+            // A damaged packet is skipped; playback continues with the next one.
+            Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => return Ok(Fetch::Skip),
+            Err(e) => return Err(e.to_string()),
+        };
+        let src_ch = buf.spec().channels().count();
+        let frames = buf.frames();
+        if frames == 0 || src_ch == 0 {
+            return Ok(Fetch::Skip);
+        }
+        decoded.clear();
+        buf.copy_to_vec_interleaved::<f32>(decoded);
+        Ok(Fetch::Frames(src_ch, frames))
+    }
+
+    /// Seeks; returns how many source frames to discard to land exactly on the requested time.
+    fn seek(&mut self, secs: f64, src_rate: u32) -> Result<u64, String> {
+        let time = Time::try_from_secs_f64(secs.max(0.0)).ok_or("bad seek time")?;
+        let to = SeekTo::Time {
+            time,
+            track_id: Some(self.track_id),
+        };
+        let seeked = self
+            .format
+            .seek(SeekMode::Accurate, to)
+            .map_err(|e| format!("seek failed: {e}"))?;
+        self.decoder.reset();
+        let delta = seeked.required_ts.get() - seeked.actual_ts.get();
+        Ok(if delta <= 0 {
+            0
+        } else if let Some(tb) = self.time_base {
+            let secs = tb.calc_time_saturating(Timestamp::new(delta)).as_secs_f64();
+            (secs * f64::from(src_rate)).round() as u64
+        } else {
+            delta as u64
+        })
+    }
+}
+
+enum Backend {
+    Symphonia(SymBackend),
+    Ffmpeg(ffmpeg::Stream),
+}
+
+/// Why symphonia could not open a file.
+enum SymOpenError {
+    /// The container or codec is not one symphonia supports (or the file is not really audio).
+    Unsupported(String),
+    Other(String),
+}
+
+/// A decodable track whose output matches the audio device.
+pub struct TrackSource {
+    backend: Backend,
     src_rate: u32,
     out_rate: u32,
     out_ch: usize,
@@ -47,9 +133,65 @@ pub struct TrackSource {
 }
 
 impl TrackSource {
-    /// Opens `path` for output at `out_rate` Hz with `out_ch` channels.
+    /// Opens a file for output at out_rate Hz with out_ch channels, using the FFmpeg sidecar when
+    /// it is enabled and the file needs it.
     pub fn open(path: &Path, out_rate: u32, out_ch: usize) -> Result<Self, String> {
-        let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::open_with(path, out_rate, out_ch, ffmpeg::active().as_deref())
+    }
+
+    /// Like open with an explicit FFmpeg executable (None = not enabled).
+    pub fn open_with(
+        path: &Path,
+        out_rate: u32,
+        out_ch: usize,
+        ffmpeg_exe: Option<&Path>,
+    ) -> Result<Self, String> {
+        match ffmpeg::route(path, ffmpeg_exe.is_some()) {
+            Route::NeedsFfmpeg => Err(ffmpeg::needs_ffmpeg_message(path)),
+            Route::Ffmpeg => Self::open_ffmpeg(path, out_rate, out_ch, ffmpeg_exe.expect("routed")),
+            Route::Symphonia => match Self::open_symphonia(path, out_rate, out_ch) {
+                Ok(src) => Ok(src),
+                Err(SymOpenError::Other(e)) => Err(e),
+                Err(SymOpenError::Unsupported(e)) => {
+                    match ffmpeg::route_after_failure(ffmpeg_exe.is_some()) {
+                        Route::Ffmpeg => {
+                            Self::open_ffmpeg(path, out_rate, out_ch, ffmpeg_exe.expect("routed"))
+                                .map_err(|f| format!("{e}; FFmpeg: {f}"))
+                        }
+                        _ => Err(format!("{} ({e})", ffmpeg::needs_ffmpeg_message(path))),
+                    }
+                }
+            },
+        }
+    }
+
+    fn open_ffmpeg(path: &Path, out_rate: u32, out_ch: usize, exe: &Path) -> Result<Self, String> {
+        let info = ffmpeg::probe(exe, path)?;
+        let stream = ffmpeg::Stream::spawn(exe, path, &info, 0.0)?;
+        let rs = make_resampler(info.sample_rate, out_rate, out_ch)?;
+        let delay_left = rs.as_ref().map_or(0, |r| r.output_delay());
+        Ok(Self {
+            backend: Backend::Ffmpeg(stream),
+            src_rate: info.sample_rate,
+            out_rate,
+            out_ch,
+            duration_secs: info.duration_secs,
+            decoded: Vec::new(),
+            mapped: Vec::new(),
+            rs,
+            rs_out: Vec::new(),
+            skip_frames: 0,
+            real_in: 0,
+            out_frames: 0,
+            delay_left,
+            eof: false,
+            finished: false,
+        })
+    }
+
+    fn open_symphonia(path: &Path, out_rate: u32, out_ch: usize) -> Result<Self, SymOpenError> {
+        use SymOpenError::{Other, Unsupported};
+        let file = File::open(path).map_err(|e| Other(format!("{}: {e}", path.display())))?;
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -62,44 +204,39 @@ impl TrackSource {
                 FormatOptions::default(),
                 MetadataOptions::default(),
             )
-            .map_err(|e| format!("{}: unsupported or damaged file ({e})", path.display()))?;
+            .map_err(|e| {
+                Unsupported(format!(
+                    "{}: unsupported or damaged file ({e})",
+                    path.display()
+                ))
+            })?;
         let track = format
             .default_track(TrackType::Audio)
-            .ok_or_else(|| format!("{}: no audio track", path.display()))?;
+            .ok_or_else(|| Unsupported(format!("{}: no audio track", path.display())))?;
         let params = track
             .codec_params
             .as_ref()
             .and_then(|p| p.audio())
-            .ok_or_else(|| format!("{}: no audio parameters", path.display()))?;
+            .ok_or_else(|| Unsupported(format!("{}: no audio parameters", path.display())))?;
         let src_rate = params
             .sample_rate
-            .ok_or_else(|| format!("{}: unknown sample rate", path.display()))?;
+            .ok_or_else(|| Unsupported(format!("{}: unknown sample rate", path.display())))?;
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(params, &AudioDecoderOptions::default())
-            .map_err(|e| format!("{}: no decoder ({e})", path.display()))?;
+            .map_err(|e| Unsupported(format!("{}: no decoder ({e})", path.display())))?;
         let track_id = track.id;
         let time_base = track.time_base;
         let duration_secs = track.num_frames.map(|n| n as f64 / f64::from(src_rate));
 
-        let rs = if src_rate == out_rate {
-            None
-        } else {
-            let rs = Fft::<f32>::new(
-                src_rate as usize,
-                out_rate as usize,
-                RESAMPLE_CHUNK,
-                out_ch,
-                FixedSync::Input,
-            )
-            .map_err(|e| format!("resampler: {e}"))?;
-            Some(rs)
-        };
+        let rs = make_resampler(src_rate, out_rate, out_ch).map_err(Other)?;
         let delay_left = rs.as_ref().map_or(0, |r| r.output_delay());
         Ok(Self {
-            format,
-            decoder,
-            track_id,
-            time_base,
+            backend: Backend::Symphonia(SymBackend {
+                format,
+                decoder,
+                track_id,
+                time_base,
+            }),
             src_rate,
             out_rate,
             out_ch,
@@ -122,12 +259,12 @@ impl TrackSource {
         self.duration_secs
     }
 
-    /// True once every frame has been returned by [`read`](Self::read).
+    /// True once every frame has been returned by read.
     pub fn is_finished(&self) -> bool {
         self.finished
     }
 
-    /// Appends at least `min_frames` output frames to `dst` (fewer only at the end of the
+    /// Appends at least min_frames output frames to dst (fewer only at the end of the
     /// track) and returns how many were added.
     pub fn read(&mut self, dst: &mut Vec<f32>, min_frames: usize) -> Result<usize, String> {
         let start = dst.len();
@@ -137,26 +274,15 @@ impl TrackSource {
         Ok((dst.len() - start) / self.out_ch)
     }
 
-    /// Jumps to `secs` from the start of the track (sample-accurate).
+    /// Jumps to secs from the start of the track (sample-accurate; an FFmpeg track restarts
+    /// its decoder process at that position).
     pub fn seek(&mut self, secs: f64) -> Result<(), String> {
-        let time = Time::try_from_secs_f64(secs.max(0.0)).ok_or("bad seek time")?;
-        let to = SeekTo::Time {
-            time,
-            track_id: Some(self.track_id),
-        };
-        let seeked = self
-            .format
-            .seek(SeekMode::Accurate, to)
-            .map_err(|e| format!("seek failed: {e}"))?;
-        self.decoder.reset();
-        let delta = seeked.required_ts.get() - seeked.actual_ts.get();
-        self.skip_frames = if delta <= 0 {
-            0
-        } else if let Some(tb) = self.time_base {
-            let secs = tb.calc_time_saturating(Timestamp::new(delta)).as_secs_f64();
-            (secs * f64::from(self.src_rate)).round() as u64
-        } else {
-            delta as u64
+        self.skip_frames = match &mut self.backend {
+            Backend::Symphonia(s) => s.seek(secs, self.src_rate)?,
+            Backend::Ffmpeg(f) => {
+                f.restart(secs)?;
+                0
+            }
         };
         self.mapped.clear();
         self.real_in = 0;
@@ -176,30 +302,24 @@ impl TrackSource {
             self.finished = true;
             return Ok(());
         }
-        let packet = match self.format.next_packet() {
-            Ok(Some(p)) => p,
-            Ok(None) | Err(SymError::ResetRequired) => {
+        let fetched = match &mut self.backend {
+            Backend::Symphonia(s) => s.next(&mut self.decoded)?,
+            Backend::Ffmpeg(f) => {
+                self.decoded.clear();
+                match f.read_frames(&mut self.decoded, FFMPEG_CHUNK)? {
+                    0 => Fetch::Eof,
+                    n => Fetch::Frames(f.channels(), n),
+                }
+            }
+        };
+        let (src_ch, frames) = match fetched {
+            Fetch::Frames(ch, n) => (ch, n),
+            Fetch::Skip => return Ok(()),
+            Fetch::Eof => {
                 self.eof = true;
                 return Ok(());
             }
-            Err(e) => return Err(e.to_string()),
         };
-        if packet.track_id != self.track_id {
-            return Ok(());
-        }
-        let buf = match self.decoder.decode(&packet) {
-            Ok(b) => b,
-            // A damaged packet is skipped; playback continues with the next one.
-            Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => return Ok(()),
-            Err(e) => return Err(e.to_string()),
-        };
-        let src_ch = buf.spec().channels().count();
-        let frames = buf.frames();
-        if frames == 0 || src_ch == 0 {
-            return Ok(());
-        }
-        self.decoded.clear();
-        buf.copy_to_vec_interleaved::<f32>(&mut self.decoded);
 
         let skip = (self.skip_frames as usize).min(frames);
         self.skip_frames -= skip as u64;
@@ -287,4 +407,19 @@ pub fn map_channels(src: &[f32], src_ch: usize, out_ch: usize, dst: &mut Vec<f32
             (0..out_ch).for_each(|c| dst.push(frame.get(c).copied().unwrap_or(0.0)));
         }
     }
+}
+
+fn make_resampler(src_rate: u32, out_rate: u32, out_ch: usize) -> Result<Option<Fft<f32>>, String> {
+    if src_rate == out_rate {
+        return Ok(None);
+    }
+    Fft::<f32>::new(
+        src_rate as usize,
+        out_rate as usize,
+        RESAMPLE_CHUNK,
+        out_ch,
+        FixedSync::Input,
+    )
+    .map(Some)
+    .map_err(|e| format!("resampler: {e}"))
 }

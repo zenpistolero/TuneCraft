@@ -32,6 +32,12 @@ notify = "9.0.0"
 blake3 = "1.8.9"
 thread-priority = "3.1.1"
 getrandom = "0.3"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+sha2 = "0.11.3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tar = "0.4.46"
+lzma-rs = "0.3.0"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [profile.release]
 codegen-units = 1
@@ -39,4 +45,6 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+
 

@@ -6,6 +6,9 @@ export interface AudioDevice {
 export interface Settings {
   audioDevice: string | null;
   libraryFolder: string | null;
+  ffmpegSource?: string | null;
+  ffmpegCustomPath?: string | null;
+  ffmpegDontAsk?: boolean;
 }
 export interface Track {
   id: number;
@@ -49,6 +52,8 @@ export interface PlayerStatus {
   path: string | null;
   positionSecs: number;
   durationSecs: number | null;
+  /** Why a queued file was skipped, if one was (for example a WMA while FFmpeg is off). */
+  error?: string | null;
 }
 export interface ScanProgress {
   phase: string;
@@ -106,3 +111,29 @@ export type Source =
   | { kind: "album"; albumArtist: string; album: string }
   | { kind: "playlist"; id: number };
 
+
+
+/** What the Settings page shows about the optional FFmpeg decoder (see src-tauri/src/ffmpeg). */
+export interface FfmpegStatus {
+  enabled: boolean;
+  source: "managed" | "system" | "custom" | null;
+  path: string | null;
+  version: string | null;
+  managedInstalled: boolean;
+  managedVersion: string | null;
+  systemPath: string | null;
+  customPath: string | null;
+  dontAsk: boolean;
+  download: { version: string; sizeBytes: number; host: string } | null;
+  installing: boolean;
+  platform: string;
+  problem: string | null;
+}
+export interface FfmpegProgress {
+  phase: "downloading" | "verifying" | "extracting" | "done" | "error";
+  done: number;
+  total: number;
+  message: string | null;
+}
+/** Playback errors that start with this mean the file needs the FFmpeg fallback decoder. */
+export const NEEDS_FFMPEG = "needs-ffmpeg";

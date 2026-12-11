@@ -115,6 +115,12 @@ impl Pipeline {
         }
     }
 
+    /// The track being played: (queue index, path, start offset in seconds, length in seconds).
+    pub fn current_info(&self) -> Option<(usize, PathBuf, f64, Option<f64>)> {
+        let s = self.current.as_ref()?;
+        Some((s.index, s.path.clone(), s.start_secs, s.src.duration_secs()))
+    }
+
     /// True when every queued track has been played.
     pub fn is_done(&self) -> bool {
         self.current.is_none() && self.next.is_none() && self.next_idx >= self.paths.len()

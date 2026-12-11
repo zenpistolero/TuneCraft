@@ -1,0 +1,79 @@
+{
+  "version": "9.1",
+  "note": "Pinned official static builds. Each file is checked against this SHA-256 before it is unpacked; a mismatch aborts the install. Windows: gyan.dev 'essentials' (hash also published by gyan.dev as ffmpeg-9.1-essentials_build.zip.sha256). macOS: evermeet.cx (Intel build; Apple Silicon runs it through Rosetta 2). Linux: johnvansickle.com static builds (7.0.2).",
+  "platforms": {
+    "windows-x86_64": {
+      "version": "9.1",
+      "files": [
+        {
+          "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+          "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+          "size": 119467219,
+          "archive": "zip",
+          "extract": [
+            "ffmpeg.exe",
+            "ffprobe.exe"
+          ]
+        }
+      ]
+    },
+    "macos-x86_64": {
+      "version": "9.1",
+      "files": [
+        {
+          "url": "https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip",
+          "sha256": "9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a",
+          "size": 26555632,
+          "archive": "zip",
+          "extract": [
+            "ffmpeg"
+          ]
+        }
+      ]
+    },
+    "macos-aarch64": {
+      "version": "9.1",
+      "files": [
+        {
+          "url": "https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip",
+          "sha256": "9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a",
+          "size": 26555632,
+          "archive": "zip",
+          "extract": [
+            "ffmpeg"
+          ]
+        }
+      ]
+    },
+    "linux-x86_64": {
+      "version": "7.0.2",
+      "files": [
+        {
+          "url": "https://johnvansickle.com/ffmpeg/releases/ffmpeg-7.0.2-amd64-static.tar.xz",
+          "sha256": "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67",
+          "size": 41888096,
+          "archive": "tar.xz",
+          "extract": [
+            "ffmpeg",
+            "ffprobe"
+          ]
+        }
+      ]
+    },
+    "linux-aarch64": {
+      "version": "7.0.2",
+      "files": [
+        {
+          "url": "https://johnvansickle.com/ffmpeg/releases/ffmpeg-7.0.2-arm64-static.tar.xz",
+          "sha256": "f4149bb2b0784e30e99bdda85471c9b5930d3402014e934a5098b41d0f7201b1",
+          "size": 19337412,
+          "archive": "tar.xz",
+          "extract": [
+            "ffmpeg",
+            "ffprobe"
+          ]
+        }
+      ]
+    }
+  }
+}
