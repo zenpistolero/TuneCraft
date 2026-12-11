@@ -55,6 +55,15 @@ enum Cmd {
     Volume {
         level: u32,
     },
+    /// Turn shuffle on or off
+    Shuffle {
+        /// on or off
+        state: String,
+    },
+    /// Repeat mode: off, all, or one
+    Repeat {
+        mode: String,
+    },
     /// Show the queue, or add to / clear it
     Queue {
         #[command(subcommand)]
@@ -343,14 +352,20 @@ fn print_status(v: &Value, out: &mut dyn Write) -> std::io::Result<()> {
     )?;
     writeln!(
         out,
-        "id {}  rating {}{}  plays {}  queue {}/{}  output: {}",
+        "id {}  rating {}{}  plays {}  queue {}/{}  output: {}  shuffle {}  repeat {}",
         t["id"],
         stars(&t["rating"]),
         if t["favorite"] == true { " fav" } else { "" },
         t["playCount"],
         v["index"].as_u64().map_or(0, |i| i + 1),
         v["queueLen"],
-        v["device"].as_str().unwrap_or("?")
+        v["device"].as_str().unwrap_or("?"),
+        if v["shuffle"].as_bool().unwrap_or(false) {
+            "on"
+        } else {
+            "off"
+        },
+        v["repeat"].as_str().unwrap_or("off")
     )?;
     if let Some(n) = v["audioNotice"].as_str() {
         writeln!(out, "note: {n}")?;
@@ -431,6 +446,27 @@ fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
             ok(api, "POST", "/v1/seek", Some(seek_body(to)?))?,
             Box::new(|_, o| writeln!(o, "ok")),
         ),
+        Cmd::Shuffle { state } => {
+            let on = match state.as_str() {
+                "on" | "true" => true,
+                "off" | "false" => false,
+                _ => return Err("shuffle is on or off".into()),
+            };
+            (
+                ok(api, "POST", "/v1/shuffle", Some(json!({ "on": on })))?,
+                Box::new(|_, o| writeln!(o, "ok")),
+            )
+        }
+        Cmd::Repeat { mode } => {
+            let mode = mode.to_ascii_lowercase();
+            if !matches!(mode.as_str(), "off" | "all" | "one") {
+                return Err("repeat is off, all or one".into());
+            }
+            (
+                ok(api, "POST", "/v1/repeat", Some(json!({ "mode": mode })))?,
+                Box::new(|_, o| writeln!(o, "ok")),
+            )
+        }
         Cmd::Volume { level } => {
             if *level > 100 {
                 return Err("volume is 0 to 100".into());
@@ -931,6 +967,14 @@ mod tests {
         assert_eq!(
             run_args(&["volume", "50"]).0,
             vec![r#"POST /v1/volume {"volume":0.5}"#]
+        );
+        assert_eq!(
+            run_args(&["shuffle", "on"]).0,
+            vec![r#"POST /v1/shuffle {"on":true}"#]
+        );
+        assert_eq!(
+            run_args(&["repeat", "all"]).0,
+            vec![r#"POST /v1/repeat {"mode":"all"}"#]
         );
         assert_eq!(
             run_args(&["seek", "1:30"]).0,

@@ -53,6 +53,15 @@ export interface PlayerStatus {
   path: string | null;
   positionSecs: number;
   durationSecs: number | null;
+  /** 0 silent, 1 full. */
+  volume: number;
+  shuffle: boolean;
+  repeat: "off" | "all" | "one";
+  /** From the library, when the playing file is in it. */
+  title: string | null;
+  artist: string | null;
+  /** 0–100, or null when unrated. */
+  rating: number | null;
   /** Why a queued file was skipped, if one was (FFmpeg is off, or the file is DRM-protected). */
   error?: string | null;
 }

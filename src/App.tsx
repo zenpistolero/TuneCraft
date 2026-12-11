@@ -6,9 +6,10 @@ import { AgentPanel } from "./AgentPanel";
 import { AlbumGrid, forgetMissingThumbs } from "./AlbumGrid";
 import { CoverBar, CoverFinder } from "./CoverArt";
 import { SmartEditor } from "./SmartEditor";
-import { TrackTable, clock } from "./TrackTable";
+import { TrackTable } from "./TrackTable";
 import { FfmpegPrompt } from "./FfmpegPrompt";
 import { SettingsDialog } from "./SettingsDialog";
+import { Toolbar, type LibraryView } from "./Toolbar";
 import type {
   AlbumRow,
   AppInfo,
@@ -28,7 +29,8 @@ type View =
   | { kind: "songs" }
   | { kind: "albums" }
   | { kind: "album"; albumArtist: string; album: string; year: number | null }
-  | { kind: "playlist"; id: number };
+  | { kind: "playlist"; id: number }
+  | { kind: "playlists" };
 
 const ALBUM_SORTS: [string, string][] = [
   ["artist", "Artist"],
@@ -36,29 +38,6 @@ const ALBUM_SORTS: [string, string][] = [
   ["year", "Year"],
   ["recent", "Recently added"],
 ];
-
-/** Cover of the album the current track belongs to (local art, or an applied online cover). */
-function NowPlayingArt({ path, tick }: { path: string | null; tick: number }) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    setUrl(null);
-    if (!path) return;
-    let alive = true;
-    let made: string | null = null;
-    invoke<ArrayBuffer>("track_thumb", { path })
-      .then((buf) => {
-        if (!alive || buf.byteLength === 0) return;
-        made = URL.createObjectURL(new Blob([buf], { type: "image/jpeg" }));
-        setUrl(made);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-      if (made) URL.revokeObjectURL(made);
-    };
-  }, [path, tick]);
-  return url ? <img className="nowart" src={url} alt="" draggable={false} /> : null;
-}
 
 function App() {
   const [settings, setSettings] = useState<Settings>({ audioDevice: null, libraryFolder: null, onlineArt: false });
@@ -80,6 +59,7 @@ function App() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [findingCover, setFindingCover] = useState(false);
   const viewKey = useRef("");
+  const lastPlaylist = useRef<number | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   // A play request that needs FFmpeg while it is off: the dialog offers to enable it, then replays it.
   const [ffmpegPrompt, setFfmpegPrompt] = useState<{ file: string | null; retry: [string, Record<string, unknown> | undefined] | null } | null>(null);
@@ -257,8 +237,32 @@ function App() {
       : view.kind === "playlist"
         ? { kind: "playlist", id: view.id }
         : { kind: "library", search, sorts: [] };
-  const tableKey = view.kind === "songs" ? "songs" : view.kind === "album" ? "album:" + view.albumArtist + "/" + view.album : "playlist:" + (view as { id: number }).id;
+  const tableKey =
+    view.kind === "songs"
+      ? "songs"
+      : view.kind === "album"
+        ? "album:" + view.albumArtist + "/" + view.album
+        : view.kind === "playlist"
+          ? "playlist:" + view.id
+          : "playlists";
   viewKey.current = tableKey;
+  if (view.kind === "playlist") lastPlaylist.current = view.id;
+
+  const libraryView: LibraryView =
+    view.kind === "songs" ? "songs" : view.kind === "albums" || view.kind === "album" ? "albums" : "playlists";
+  const showView = (next: LibraryView) => {
+    if (next === "songs") {
+      goto({ kind: "songs" });
+      return;
+    }
+    if (next === "albums") {
+      if (view.kind !== "albums") goto({ kind: "albums" });
+      return;
+    }
+    if (view.kind === "playlist" || view.kind === "playlists") return;
+    const pick = playlists.find((p) => p.id === lastPlaylist.current) ?? playlists[0];
+    goto(pick ? { kind: "playlist", id: pick.id } : { kind: "playlists" });
+  };
 
   const exportPlaylist = async () => {
     if (!current) return;
@@ -309,30 +313,34 @@ function App() {
 
   return (
     <div className="app">
-      <header className="toolbar">
-        <button onClick={chooseFolder}>Choose folder…</button>
-        <span className="folder" title={settings.libraryFolder ?? ""}>
-          {settings.libraryFolder ?? "No library folder chosen"}
-        </span>
-        {info.watching && <span className="watching" title="New, changed and removed files are picked up automatically">● watching</span>}
-        <button onClick={scan} disabled={!settings.libraryFolder || progress !== null}>
-          Scan
-        </button>
-        <button onClick={() => setShowSettings(true)} title="Settings, including extra formats (FFmpeg)">Settings</button>
-        <input className="search" type="search" placeholder="Search" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} />
-        <select value={settings.audioDevice ?? ""} onChange={(e) => chooseDevice(e.target.value)}>
-          <option value="">Default output</option>
-          {savedMissing && <option value={settings.audioDevice ?? ""}>{settings.audioDevice + " (not connected)"}</option>}
-          {devices.map((d) => (
-            <option key={d.name} value={d.name}>
-              {(d.isHdmi ? "⚠ " : "") + d.name + (d.isHdmi ? " (HDMI / display)" : "")}
-            </option>
-          ))}
-        </select>
-        <button onClick={() => setShowAgent(true)} title="Let scripts and AI agents control TuneCraft">
-          Agent control
-        </button>
-      </header>
+      <Toolbar
+        status={status}
+        artTick={reloadTick}
+        devices={devices}
+        device={settings.audioDevice}
+        deviceMissing={savedMissing}
+        search={searchInput}
+        view={libraryView}
+        onPrevious={() => run("previous")}
+        onPlayPause={() => run(status?.state === "playing" ? "pause" : "resume")}
+        onNext={() => run("next")}
+        onShuffle={(on) => run("set_shuffle", { on })}
+        onRepeat={(mode) => run("set_repeat", { mode })}
+        onSeek={(secs) => run("seek", { secs })}
+        onRate={(path, rating) => {
+          invoke("set_rating", { path, rating })
+            .then(() => {
+              setError(null);
+              setReloadTick((t) => t + 1);
+            })
+            .catch(fail);
+        }}
+        onVolume={(volume) => run("set_volume", { volume })}
+        onDevice={chooseDevice}
+        onView={showView}
+        onSearch={setSearchInput}
+        onSettings={() => setShowSettings(true)}
+      />
       {showAgent && <AgentPanel onClose={() => setShowAgent(false)} />}
 
       {(progress || message || error || info.audioNotice || info.hashing) && (
@@ -358,12 +366,23 @@ function App() {
 
       <div className="main">
         <nav className="side">
-          <button className={navClass(view.kind === "songs")} onClick={() => goto({ kind: "songs" })}>
-            Songs
-          </button>
-          <button className={navClass(view.kind === "albums" || view.kind === "album")} onClick={() => goto({ kind: "albums" })}>
-            Albums
-          </button>
+          <div className="library">
+            <button type="button" onClick={chooseFolder}>Choose folder…</button>
+            <span className="folder" title={settings.libraryFolder ?? ""}>
+              {settings.libraryFolder ?? "No library folder chosen"}
+            </span>
+            {info.watching && (
+              <span className="watching" title="New, changed and removed files are picked up automatically">
+                ● watching
+              </span>
+            )}
+            <button type="button" onClick={scan} disabled={!settings.libraryFolder || progress !== null}>
+              Scan
+            </button>
+            <button type="button" onClick={() => setShowAgent(true)} title="Let scripts and AI agents control TuneCraft">
+              Agent control
+            </button>
+          </div>
           <div className="sidehead">
             <span>Playlists</span>
             <button onClick={() => newPlaylist(false)} title="New playlist">
@@ -382,6 +401,12 @@ function App() {
         </nav>
 
         <section className="content">
+          {view.kind === "playlists" && (
+            <div className="empty-view">
+              <p>No playlists yet.</p>
+              <p className="muted">Use + for a playlist, or ✦+ for a smart playlist.</p>
+            </div>
+          )}
           {view.kind === "albums" && (
             <>
               <div className="viewbar">
@@ -487,36 +512,6 @@ function App() {
         />
       )}
 
-      <footer className="player">
-        <NowPlayingArt path={status && status.state !== "stopped" ? status.path : null} tick={reloadTick} />
-        <button onClick={() => run("pause")}>Pause</button>
-        <button onClick={() => run("resume")}>Resume</button>
-        <button onClick={() => run("next")}>Next</button>
-        <button onClick={() => run("stop")}>Stop</button>
-        <span className="now">
-          {status && status.state !== "stopped" && status.path
-            ? status.state + ": " + status.path.split(/[\\/]/).pop()
-            : "Stopped"}
-        </span>
-        {status && status.durationSecs !== null && (
-          <label className="seek">
-            {clock(status.positionSecs)}
-            <input
-              type="range"
-              min={0}
-              max={status.durationSecs}
-              step={1}
-              value={Math.min(status.positionSecs, status.durationSecs)}
-              onChange={(e) => run("seek", { secs: Number(e.target.value) })}
-            />
-            {clock(status.durationSecs)}
-          </label>
-        )}
-        <label>
-          Vol
-          <input type="range" min={0} max={1} step={0.05} defaultValue={1} onChange={(e) => run("set_volume", { volume: Number(e.target.value) })} />
-        </label>
-      </footer>
       {showSettings && (
         <SettingsDialog
           onClose={() => {

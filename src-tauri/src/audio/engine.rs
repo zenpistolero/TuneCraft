@@ -1,12 +1,13 @@
 //! The playback engine: a worker thread decodes the queue into a buffer; the cpal output callback
 //! drains it. The device stays open between tracks, so a track change is just more samples.
 //!
-//! Pause, volume and status are lock-light atomics or short mutex sections. Seek, next and stop
-//! go to the worker, which drops the buffered audio and refills from the new position.
+//! Pause, volume, shuffle and repeat are lock-light atomics or short mutex sections. Seek, next,
+//! previous and stop go to the worker, which drops the buffered audio and refills from the new
+//! position.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -16,6 +17,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use serde::Serialize;
 
+use super::Repeat;
 use super::pipeline::{Event, Pipeline};
 
 /// Frames decoded per worker step.
@@ -78,6 +80,8 @@ struct Shared {
     ring: Mutex<Ring>,
     paused: AtomicBool,
     volume: AtomicU32,
+    shuffle: AtomicBool,
+    repeat: AtomicU8,
     out_rate: u32,
     out_ch: usize,
     /// Name of the output device that was opened.
@@ -97,8 +101,12 @@ enum Cmd {
     Enqueue(Vec<PathBuf>),
     ClearUpcoming,
     Next,
+    /// Start this play-order position. The worker drops buffered audio first.
+    Jump(usize),
     Stop,
     Seek(f64),
+    SetShuffle(bool),
+    SetRepeat(Repeat),
     Shutdown,
 }
 
@@ -117,6 +125,10 @@ pub struct Status {
     pub queue_len: usize,
     pub underrun_frames: u64,
     pub error: Option<String>,
+    /// True when the queue is played in a shuffled order.
+    pub shuffle: bool,
+    /// "off", "all" or "one".
+    pub repeat: Repeat,
 }
 
 /// Handle to the playback engine. Dropping it stops playback and closes the device.
@@ -200,6 +212,23 @@ impl Engine {
         self.send(Cmd::Next);
     }
 
+    /// Abandons the current track and starts play-order position `pos`.
+    pub fn jump(&self, pos: usize) {
+        self.send(Cmd::Jump(pos));
+    }
+
+    /// Shuffles the tracks that have not started yet, or restores queue order.
+    /// Does not by itself open an output device; the caller holds the engine already.
+    pub fn set_shuffle(&self, on: bool) {
+        self.shared.shuffle.store(on, Ordering::Relaxed);
+        self.send(Cmd::SetShuffle(on));
+    }
+
+    pub fn set_repeat(&self, mode: Repeat) {
+        self.shared.repeat.store(mode as u8, Ordering::Relaxed);
+        self.send(Cmd::SetRepeat(mode));
+    }
+
     pub fn stop(&self) {
         self.send(Cmd::Stop);
     }
@@ -232,6 +261,8 @@ impl Engine {
             queue_len: ring.queue_len,
             underrun_frames: ring.underrun_frames,
             error: ring.error.clone(),
+            shuffle: self.shared.shuffle.load(Ordering::Relaxed),
+            repeat: Repeat::from_u8(self.shared.repeat.load(Ordering::Relaxed)),
         };
         if ring.playing {
             status.state = if self.shared.paused.load(Ordering::Relaxed) {
@@ -301,18 +332,17 @@ fn worker_main(
                         ring.history.clear();
                         ring.underrun_frames = 0;
                         ring.error = None;
-                        ring.queue_len = paths.len();
-                        ring.queue = paths.iter().map(|p| p.display().to_string()).collect();
                         ring.playing = true;
                         ring.exhausted = false;
+                        pipeline.set_repeat(Repeat::from_u8(shared.repeat.load(Ordering::Relaxed)));
+                        pipeline.set_shuffle(shared.shuffle.load(Ordering::Relaxed));
                         pipeline.set_queue(paths, start);
+                        sync_queue(&mut ring, &pipeline);
                         active = true;
                     }
                     Cmd::Enqueue(paths) => {
-                        ring.queue
-                            .extend(paths.iter().map(|p| p.display().to_string()));
                         pipeline.append(paths);
-                        ring.queue_len = pipeline.queue_len();
+                        sync_queue(&mut ring, &pipeline);
                         if ring.playing {
                             ring.exhausted = false;
                             active = true;
@@ -320,8 +350,7 @@ fn worker_main(
                     }
                     Cmd::ClearUpcoming => {
                         pipeline.clear_upcoming();
-                        ring.queue_len = pipeline.queue_len();
-                        ring.queue.truncate(pipeline.queue_len());
+                        sync_queue(&mut ring, &pipeline);
                     }
                     Cmd::Next => {
                         pipeline.skip();
@@ -330,6 +359,20 @@ fn worker_main(
                         active = ring.playing;
                         ring.exhausted = false;
                     }
+                    Cmd::Jump(pos) => match pipeline.jump(pos) {
+                        Ok(()) => {
+                            ring.flush();
+                            pipeline.reset_counter();
+                            ring.exhausted = false;
+                            active = ring.playing;
+                        }
+                        Err(e) => ring.error = Some(e),
+                    },
+                    Cmd::SetShuffle(on) => {
+                        pipeline.set_shuffle(on);
+                        sync_queue(&mut ring, &pipeline);
+                    }
+                    Cmd::SetRepeat(mode) => pipeline.set_repeat(mode),
                     Cmd::Seek(secs) => match pipeline.seek(secs) {
                         Ok(()) => {
                             // The flush drops the marks; keep the current track known.
@@ -414,6 +457,8 @@ fn open_output(name: Option<&str>) -> Result<(Arc<Shared>, cpal::Stream), String
         ring: Mutex::new(Ring::default()),
         paused: AtomicBool::new(false),
         volume: AtomicU32::new(1.0f32.to_bits()),
+        shuffle: AtomicBool::new(false),
+        repeat: AtomicU8::new(Repeat::Off as u8),
         out_rate: supported.sample_rate(),
         out_ch: usize::from(supported.channels()),
         device_name: super::device_name(&device),
@@ -494,6 +539,21 @@ fn fill_output<T: SizedSample + FromSample<f32>>(shared: &Shared, out: &mut [T])
         }
     }
     out[written..].fill(T::EQUILIBRIUM);
+}
+
+/// Copies the pipeline's play order into the ring the UI and the callback read.
+fn sync_queue(ring: &mut Ring, pipeline: &Pipeline) {
+    ring.queue = pipeline
+        .play_paths()
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    ring.queue_len = ring.queue.len();
+    if let Some(idx) = pipeline.current_order_pos()
+        && let Some(mark) = ring.marks.front_mut()
+    {
+        mark.index = idx;
+    }
 }
 
 fn transition(m: &Mark, at: Instant, underrun_frames: u64) -> Transition {
