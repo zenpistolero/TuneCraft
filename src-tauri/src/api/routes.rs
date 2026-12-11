@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use crate::App;
-use crate::audio;
+use crate::audio::{self, Repeat};
 use crate::db::{Db, SmartRules, SortKey, Source, TrackRow};
 
 /// A parsed request that has already passed authentication.
@@ -84,9 +84,11 @@ fn route(app: &App, req: &Req) -> R {
             app.note_user_skip();
             transport(app, b, |e| e.next())
         }
-        ("POST", ["previous"]) => previous(app, b),
+        ("POST", ["previous"]) => previous(app),
         ("POST", ["seek"]) => seek(app, b),
         ("POST", ["volume"]) => volume(app, b),
+        ("POST", ["shuffle"]) => set_shuffle(app, b),
+        ("POST", ["repeat"]) => set_repeat(app, b),
         ("GET", ["queue"]) => queue_list(app, q),
         ("POST", ["queue"]) => queue_add(app, b),
         ("DELETE", ["queue"]) => {
@@ -345,23 +347,32 @@ fn play(app: &App, b: &Value) -> R {
     Ok(json!({ "ok": true, "queued": n, "first": first }))
 }
 
-fn previous(app: &App, b: &Value) -> R {
-    let st = app.status();
-    let Some(idx) = st.index else {
-        return Err(err(409, "nothing is playing"));
-    };
-    if st.position_secs > 3.0 || idx == 0 {
-        eng(app, |e| e.seek(0.0))?;
-        return ok();
-    }
-    let queue = eng(app, |e| e.queue())?;
-    let list: Vec<PathBuf> = queue.into_iter().skip(idx - 1).map(PathBuf::from).collect();
-    if list.is_empty() {
-        return Err(err(409, "the queue is empty"));
-    }
-    guard_hdmi(app, b)?;
-    app.note_user_skip();
-    eng(app, |e| e.play(list, 0.0))?;
+fn previous(app: &App) -> R {
+    app.previous().map_err(|e| {
+        if e == "nothing is playing" {
+            err(409, e)
+        } else {
+            err(400, e)
+        }
+    })?;
+    ok()
+}
+
+fn set_shuffle(app: &App, b: &Value) -> R {
+    let on = b
+        .get("on")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| err(400, "on must be true or false"))?;
+    app.set_shuffle(on)?;
+    ok()
+}
+
+fn set_repeat(app: &App, b: &Value) -> R {
+    let mode = b
+        .get("mode")
+        .and_then(Value::as_str)
+        .ok_or_else(|| err(400, "mode must be off, all or one"))?;
+    app.set_repeat(Repeat::parse(mode)?)?;
     ok()
 }
 

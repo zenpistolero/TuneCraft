@@ -41,6 +41,8 @@ tunecraft play --playlist "Road trip"     a playlist by name or id
 tunecraft pause | resume | toggle | stop | next | previous
 tunecraft seek 1:30 | +10 | -10 | 90
 tunecraft volume 40
+tunecraft shuffle on | off
+tunecraft repeat off | all | one
 tunecraft queue | queue add jazz --limit 5 | queue clear
 tunecraft search miles davis --sort genre,-year --limit 10 [--albums]
 tunecraft info current                    all fields of the playing track (or a track id)
@@ -79,7 +81,7 @@ Exit codes: 0 ok, 1 the app refused or failed, 2 the app cannot be found (not ru
 
 **Cursor** (`~/.cursor/mcp.json` or the project's `.cursor/mcp.json`): the same `mcpServers` block. For another data folder add `"env": { "TUNECRAFT_DATA_DIR": "..." }`.
 
-Tools (27): `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `get_queue`, `queue_add`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
+Tools (29): `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `set_shuffle`, `set_repeat`, `get_queue`, `queue_add`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
 
 `fetch_art` looks up covers from MusicBrainz and the Cover Art Archive. With no arguments it returns progress. `albumArtist` and `album` fetch that album now. `missing: true` starts the background search for albums that have no cover (`retryNone` searches again where an earlier search found nothing). `cancel: true` stops that search after the current album. It is refused while Online covers is off in the app, and it does not turn that setting on. The same one-request-per-second MusicBrainz limit applies. Images are cached in the app data folder; music files are never written, and local art still wins for display.
 
@@ -89,12 +91,14 @@ Base `http://127.0.0.1:<port>/v1`, JSON in and out, `Authorization: Bearer <toke
 
 | Method and path | Body / query | Does |
 |---|---|---|
-| GET `/status` | | state, position, volume, current `track` (with rating, counts), `device`, queue size |
+| GET `/status` | | state, position, volume, `shuffle`, `repeat` (`off`, `all`, `one`), current `track` (with rating, counts), `device`, queue size |
 | GET `/events` | | server-sent events: `event: status` on track/state/volume/queue changes, a comment ping every 15 s |
 | POST `/play` | a track selector (below), `force` | replace the queue and play; empty body resumes |
 | POST `/pause` `/resume` `/stop` `/next` `/previous` | | transport (these never open the sound card when idle) |
 | POST `/seek` | `{"secs":90}` or `{"delta":-10}` | |
 | POST `/volume` | `{"volume":0.4}` (0 to 1) | |
+| POST `/shuffle` | `{"on":true}` | permute the not-yet-playing tracks, or restore queue order. Does not open the sound card |
+| POST `/repeat` | `{"mode":"off"\|"all"\|"one"}` | `all` replays the current play order; `one` restarts the current track. Does not open the sound card |
 | GET `/queue` | `offset`, `limit` | queue from the current track |
 | POST `/queue` | a track selector | append (starts playing if idle) |
 | DELETE `/queue` | | drop everything after the current track |

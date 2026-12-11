@@ -82,8 +82,16 @@ Playback and library logic stay behind the Rust API, so skins are layouts only. 
 - **MusicBee-style skin** as the main alternate for PC and Linux (the first one Chris wants after the default).
 - **Modernized Winamp-style skin**, later.
 
-## First toolbar (planned, not started)
-Previous, play/pause, next; shuffle and repeat; now-playing cover, title and artist with a seek bar, elapsed and total times, and rating stars; volume with an output-device picker; a Songs / Albums / Playlists view switcher; search; settings.
+## First toolbar (built)
+One main toolbar. It is layout only: playback and library actions stay in Rust (Tauri commands and the same local API), so a later skin restyles the bar without moving logic. The bar is a row of groups — `toolbar-transport`, `toolbar-now`, `toolbar-output`, `toolbar-nav` — colored with the `--tc-*` variables in `src/App.css` (foreground, background, accent, art size, control height). A skin overrides those variables and the group classes.
+
+- **Transport:** previous, play/pause, and next. Previous restarts the current track after 3 seconds; before that it steps back in the play order, and with repeat-all it wraps from the first track to the last.
+- **Modes:** shuffle and repeat. Shuffle plays a permutation of the queue, each track once per pass (not a fresh random pick every song). Repeat is off, all, or one. Repeat-all replays the current order, including a shuffled one. Repeat-one restarts the current track. Both are remembered before anything is playing and do not open the sound card. Commands: `set_shuffle`, `set_repeat`. Status includes `shuffle` and `repeat`.
+- **Now playing:** album cover, title, artist, a seek bar with elapsed and total time, and the same half-star rating as the songs table (stored in the database, 0–100).
+- **Output:** volume slider, mute (the previous level is restored), and the output-device picker.
+- **Navigation:** Songs / Albums / Playlists, the instant search box, and Settings.
+
+The old footer player is gone, and search, the device picker, and Settings are no longer a second copy in the header. Choosing a folder, scanning, and agent control live in the sidebar. Folder choice, scan, and the playlist list were not part of this bar.
 
 ## Audio analysis: BPM and key detection (planned)
 Planned only, nothing here is built yet.

@@ -40,7 +40,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         tool(
             "get_status",
-            "What is playing now: state, position, volume, the current track with its rating and play counts, the output device, and the queue size.",
+            "What is playing now: state, position, volume, shuffle, repeat, the current track with its rating and play counts, the output device, and the queue size.",
             obj(json!({}), &[]),
         ),
         tool(
@@ -81,6 +81,19 @@ pub fn definitions() -> Vec<Value> {
             obj(
                 json!({"volume": {"type": "number", "minimum": 0, "maximum": 1}}),
                 &["volume"],
+            ),
+        ),
+        tool(
+            "set_shuffle",
+            "Turn shuffle on or off. Shuffle plays the queue in a permuted order, each track once per pass. It does not open the sound card.",
+            obj(json!({"on": {"type": "boolean"}}), &["on"]),
+        ),
+        tool(
+            "set_repeat",
+            "Set repeat: off, all (replay the queue) or one (restart the current track). It does not open the sound card.",
+            obj(
+                json!({"mode": {"type": "string", "enum": ["off", "all", "one"]}}),
+                &["mode"],
             ),
         ),
         tool(
@@ -281,6 +294,8 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
         "pause" | "resume" | "stop" | "next" | "previous" => ("POST", format!("/v1/{name}"), None),
         "seek" => ("POST", "/v1/seek".into(), body()),
         "set_volume" => ("POST", "/v1/volume".into(), body()),
+        "set_shuffle" => ("POST", "/v1/shuffle".into(), body()),
+        "set_repeat" => ("POST", "/v1/repeat".into(), body()),
         "get_queue" => (
             "GET",
             format!(

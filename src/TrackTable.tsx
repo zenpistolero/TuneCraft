@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { Stars } from "./Stars";
 import type { PlayerStatus, PlaylistInfo, SortKey, Source, Track } from "./types";
 
 type Kind = "text" | "num" | "time" | "date" | "size" | "stars" | "heart" | "custom";
@@ -63,30 +64,6 @@ function load<T>(name: string, fallback: T, valid: (v: unknown) => boolean): T {
   }
 }
 const colKeys = new Set(COLS.map((c) => c.key));
-
-function Stars({ value, onChange }: { value: number | null; onChange: (v: number | null) => void }) {
-  const v = value ?? 0;
-  const pick = (i: number, e: React.MouseEvent<HTMLSpanElement>) => {
-    e.stopPropagation();
-    const r = e.currentTarget.getBoundingClientRect();
-    const half = e.clientX - r.left < r.width / 2;
-    const next = i * 20 - (half ? 10 : 0);
-    onChange(next === v ? null : next);
-  };
-  return (
-    <span className="stars" onDoubleClick={(e) => e.stopPropagation()}>
-      {[1, 2, 3, 4, 5].map((i) => (
-        <span
-          key={i}
-          className={"star " + (v >= i * 20 ? "full" : v >= i * 20 - 10 ? "half" : "empty")}
-          onClick={(e) => pick(i, e)}
-        >
-          ★
-        </span>
-      ))}
-    </span>
-  );
-}
 
 export interface TableProps {
   /** What to list. For the library the sort keys are kept here, so they are ignored in "base". */

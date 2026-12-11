@@ -3,10 +3,15 @@
 //! The next track is opened (and its decoder primed) while the current one is still playing, and
 //! its first frames are appended in the same buffer as the last frames of the previous track. The
 //! output device never sees a boundary, so the join has no gap.
+//!
+//! Shuffle is a permutation of that queue (each track once per pass), not a fresh random pick
+//! per track. Repeat-all replays the current play order. Repeat-one restarts the current track
+//! from the beginning when it ends.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
+use super::Repeat;
 use super::decode::TrackSource;
 
 /// Something the engine should know about, in stream order.
@@ -29,21 +34,67 @@ pub enum Event {
 struct Slot {
     src: TrackSource,
     path: PathBuf,
+    /// Position in the play order (`order`), not an index into `paths`.
     index: usize,
     start_secs: f64,
     open_ms: f64,
+}
+
+/// Tiny deterministic generator so shuffle tests can lock a seed. Zero is avoided: xorshift
+/// stays at zero forever.
+struct Rng(u64);
+
+impl Rng {
+    fn new() -> Self {
+        let ticks = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0xA11CE);
+        Self(ticks | 1)
+    }
+
+    fn next_usize(&mut self, n: usize) -> usize {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        (x as usize) % n
+    }
+}
+
+fn fisher_yates(items: &mut [usize], rng: &mut Rng) {
+    if items.len() < 2 {
+        return;
+    }
+    for i in (1..items.len()).rev() {
+        let j = rng.next_usize(i + 1);
+        items.swap(i, j);
+    }
 }
 
 /// A queue of files turned into one stream of interleaved f32 frames.
 pub struct Pipeline {
     out_rate: u32,
     out_ch: usize,
+    /// Files in the order they were queued.
     paths: Vec<PathBuf>,
-    next_idx: usize,
+    /// Play order as indices into `paths`. Identity until shuffle.
+    order: Vec<usize>,
+    /// Next position in `order` to open.
+    next_pos: usize,
     first_start_secs: f64,
+    /// Apply `first_start_secs` to the first track opened after `set_queue`.
+    pending_start: bool,
     current: Option<Slot>,
     next: Option<Slot>,
     produced: u64,
+    /// Output frame where the current track last started. Repeat-one restarts only after
+    /// the track has produced frames beyond this, so a zero-length file cannot spin.
+    last_restart_at: u64,
+    repeat: Repeat,
+    shuffle: bool,
+    rng: Rng,
 }
 
 impl Pipeline {
@@ -52,50 +103,196 @@ impl Pipeline {
             out_rate,
             out_ch,
             paths: Vec::new(),
-            next_idx: 0,
+            order: Vec::new(),
+            next_pos: 0,
             first_start_secs: 0.0,
+            pending_start: false,
             current: None,
             next: None,
             produced: 0,
+            last_restart_at: 0,
+            repeat: Repeat::Off,
+            shuffle: false,
+            rng: Rng::new(),
         }
     }
 
-    /// Replaces the queue. The first track starts `start_secs` into the file.
+    /// Replaces the queue. The first track that plays starts `start_secs` into the file.
+    /// Shuffle and repeat stay as they were; a shuffled queue is permuted before it starts.
     pub fn set_queue(&mut self, paths: Vec<PathBuf>, start_secs: f64) {
+        let (shuffle, repeat) = (self.shuffle, self.repeat);
         self.clear();
+        self.shuffle = shuffle;
+        self.repeat = repeat;
         self.paths = paths;
-        self.first_start_secs = start_secs;
+        self.order = (0..self.paths.len()).collect();
+        self.first_start_secs = start_secs.max(0.0);
+        self.pending_start = true;
+        if self.shuffle {
+            fisher_yates(&mut self.order, &mut self.rng);
+        }
     }
 
-    /// Adds files to the end of the queue.
+    /// Adds files to the end of the queue. With shuffle on, the not-yet-playing tracks
+    /// (including these) are permuted again.
     pub fn append(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let start = self.paths.len();
         self.paths.extend(paths);
+        self.order.extend(start..self.paths.len());
+        if self.shuffle {
+            self.shuffle_upcoming();
+        }
     }
 
     /// Drops every track after the one that is playing, keeping that one.
     pub fn clear_upcoming(&mut self) {
+        self.next = None;
         let keep = match &self.current {
             Some(c) => c.index + 1,
-            None => self.next_idx.min(self.paths.len()),
+            None => self.next_pos.min(self.order.len()),
         };
-        self.paths.truncate(keep);
-        self.next_idx = self.next_idx.min(keep);
-        self.next = None;
+        self.order.truncate(keep);
+        self.compact_paths();
+        self.next_pos = self.order.len();
     }
 
-    /// Empties the queue and stops producing audio.
+    /// Empties the queue and stops producing audio. Shuffle and repeat are kept.
     pub fn clear(&mut self) {
         self.paths.clear();
-        self.next_idx = 0;
+        self.order.clear();
+        self.next_pos = 0;
         self.first_start_secs = 0.0;
+        self.pending_start = false;
         self.current = None;
         self.next = None;
         self.produced = 0;
+        self.last_restart_at = 0;
+    }
+
+    pub fn set_repeat(&mut self, mode: Repeat) {
+        if self.repeat == mode {
+            return;
+        }
+        self.repeat = mode;
+        if mode == Repeat::One {
+            // A primed "next" track would play before the restart. Drop it.
+            self.rewind_preopen();
+        }
+    }
+
+    /// Turns shuffle on (permute everything not yet playing) or off (restore queue order
+    /// and continue after the current track).
+    pub fn set_shuffle(&mut self, on: bool) {
+        if self.shuffle == on {
+            return;
+        }
+        self.shuffle = on;
+        if self.paths.is_empty() {
+            return;
+        }
+        if on {
+            self.shuffle_upcoming();
+        } else {
+            self.restore_order();
+        }
+    }
+
+    /// Makes the next `fill` start at play-order position `pos`. The current track is abandoned.
+    pub fn jump(&mut self, pos: usize) -> Result<(), String> {
+        if self.order.is_empty() {
+            return Err("nothing is playing".into());
+        }
+        if pos >= self.order.len() {
+            return Err("no such queue position".into());
+        }
+        self.current = None;
+        self.next = None;
+        self.next_pos = pos;
+        self.pending_start = false;
+        self.last_restart_at = 0;
+        Ok(())
+    }
+
+    /// Paths in play order, for the queue listing.
+    pub fn play_paths(&self) -> Vec<PathBuf> {
+        self.order
+            .iter()
+            .filter_map(|&i| self.paths.get(i).cloned())
+            .collect()
+    }
+
+    /// Play-order position of the track being decoded, if one is open.
+    pub fn current_order_pos(&self) -> Option<usize> {
+        self.current.as_ref().map(|s| s.index)
+    }
+
+    fn rewind_preopen(&mut self) {
+        if self.next.take().is_some() {
+            self.next_pos = self.next_pos.saturating_sub(1);
+        }
+    }
+
+    fn shuffle_upcoming(&mut self) {
+        self.rewind_preopen();
+        let start = self.next_pos.min(self.order.len());
+        if start < self.order.len() {
+            fisher_yates(&mut self.order[start..], &mut self.rng);
+        }
+    }
+
+    fn restore_order(&mut self) {
+        self.rewind_preopen();
+        let current_path = self
+            .current
+            .as_ref()
+            .and_then(|s| self.order.get(s.index).copied());
+        let upcoming = if self.current.is_none() && self.next_pos < self.order.len() {
+            self.order.get(self.next_pos).copied()
+        } else {
+            None
+        };
+        self.order = (0..self.paths.len()).collect();
+        if let Some(pi) = current_path {
+            if let Some(slot) = self.current.as_mut() {
+                slot.index = pi;
+            }
+            self.next_pos = pi + 1;
+        } else if let Some(pi) = upcoming {
+            self.next_pos = pi;
+        } else {
+            self.next_pos = self.order.len();
+        }
+    }
+
+    /// Drops path entries that the play order no longer mentions and remaps the indices.
+    fn compact_paths(&mut self) {
+        let mut new_paths = Vec::with_capacity(self.order.len());
+        let mut map = vec![usize::MAX; self.paths.len()];
+        for idx in &mut self.order {
+            if *idx >= self.paths.len() {
+                continue;
+            }
+            if map[*idx] == usize::MAX {
+                map[*idx] = new_paths.len();
+                new_paths.push(self.paths[*idx].clone());
+            }
+            *idx = map[*idx];
+        }
+        self.paths = new_paths;
+    }
+
+    #[cfg(test)]
+    fn reseed(&mut self, seed: u64) {
+        self.rng = Rng(seed | 1);
     }
 
     /// Restarts the frame counter (used when the consumer drops its buffered audio).
     pub fn reset_counter(&mut self) {
         self.produced = 0;
+        self.last_restart_at = 0;
     }
 
     /// Abandons the current track; the pre-opened next track takes over on the next `fill`.
@@ -115,19 +312,25 @@ impl Pipeline {
         }
     }
 
-    /// The track being played: (queue index, path, start offset in seconds, length in seconds).
+    /// The track being played: (play-order position, path, start offset in seconds, length).
     pub fn current_info(&self) -> Option<(usize, PathBuf, f64, Option<f64>)> {
         let s = self.current.as_ref()?;
         Some((s.index, s.path.clone(), s.start_secs, s.src.duration_secs()))
     }
 
-    /// True when every queued track has been played.
+    /// True when every queued track has been played and repeat will not start another.
     pub fn is_done(&self) -> bool {
-        self.current.is_none() && self.next.is_none() && self.next_idx >= self.paths.len()
+        if self.current.is_some() || self.next.is_some() {
+            return false;
+        }
+        if self.next_pos < self.order.len() {
+            return false;
+        }
+        self.repeat != Repeat::All || self.order.is_empty()
     }
 
     pub fn queue_len(&self) -> usize {
-        self.paths.len()
+        self.order.len()
     }
 
     /// Appends about `want` frames to `buf` and returns how many were added (0 only at the end of the
@@ -147,27 +350,58 @@ impl Pipeline {
                     open_ms: slot.open_ms,
                 });
                 self.current = Some(slot);
+                self.last_restart_at = self.produced;
                 self.preopen(events); // prime the track after this one right away
             }
             if added >= want {
                 break;
             }
-            let Some(slot) = self.current.as_mut() else {
-                break;
-            };
-            match slot.src.read(buf, want - added) {
-                Ok(n) => {
-                    added += n;
-                    self.produced += n as u64;
-                    if slot.src.is_finished() {
-                        self.current = None;
+            let outcome = {
+                let Some(slot) = self.current.as_mut() else {
+                    break;
+                };
+                match slot.src.read(buf, want - added) {
+                    Ok(n) => {
+                        added += n;
+                        self.produced += n as u64;
+                        if !slot.src.is_finished() {
+                            ReadOutcome::Continue
+                        } else if self.repeat == Repeat::One && self.produced > self.last_restart_at
+                        {
+                            // n can be 0: the read that notices the end sometimes adds no frames.
+                            match slot.src.seek(0.0) {
+                                Ok(()) => {
+                                    slot.start_secs = 0.0;
+                                    self.last_restart_at = self.produced;
+                                    events.push(Event::Started {
+                                        index: slot.index,
+                                        path: slot.path.clone(),
+                                        at_frame: self.produced,
+                                        start_secs: 0.0,
+                                        duration_secs: slot.src.duration_secs(),
+                                        open_ms: 0.0,
+                                    });
+                                    ReadOutcome::Continue
+                                }
+                                Err(error) => ReadOutcome::Failed(error),
+                            }
+                        } else {
+                            ReadOutcome::Finished
+                        }
                     }
+                    Err(error) => ReadOutcome::Failed(error),
                 }
-                Err(error) => {
-                    events.push(Event::Failed {
-                        path: slot.path.clone(),
-                        error,
-                    });
+            };
+            match outcome {
+                ReadOutcome::Continue => {}
+                ReadOutcome::Finished => self.current = None,
+                ReadOutcome::Failed(error) => {
+                    let path = self
+                        .current
+                        .as_ref()
+                        .map(|s| s.path.clone())
+                        .unwrap_or_default();
+                    events.push(Event::Failed { path, error });
                     self.current = None;
                 }
             }
@@ -177,22 +411,44 @@ impl Pipeline {
 
     /// Opens the next queued file so its decoder is ready before it is needed.
     fn preopen(&mut self, events: &mut Vec<Event>) {
-        while self.next.is_none() && self.next_idx < self.paths.len() {
-            let index = self.next_idx;
-            self.next_idx += 1;
-            let path = self.paths[index].clone();
+        // Repeat-one restarts the open track in place, so it must not prime a different file.
+        // The first track still has to be opened, which is when nothing is current or primed.
+        if self.repeat == Repeat::One && (self.current.is_some() || self.next.is_some()) {
+            return;
+        }
+        if self.next.is_none()
+            && self.next_pos >= self.order.len()
+            && self.repeat == Repeat::All
+            && !self.order.is_empty()
+        {
+            // Replay the current play order. A shuffled order repeats as shuffled; toggling
+            // shuffle builds a new permutation. Reshuffling here would skip tracks that landed
+            // before the one still playing.
+            self.next_pos = 0;
+        }
+        while self.next.is_none() && self.next_pos < self.order.len() {
+            let pos = self.next_pos;
+            self.next_pos += 1;
+            let Some(path) = self
+                .order
+                .get(pos)
+                .and_then(|&i| self.paths.get(i).cloned())
+            else {
+                continue;
+            };
             let t0 = Instant::now();
+            let start_at = if self.pending_start {
+                self.pending_start = false;
+                if pos == 0 { self.first_start_secs } else { 0.0 }
+            } else {
+                0.0
+            };
             let opened =
                 TrackSource::open(&path, self.out_rate, self.out_ch).and_then(|mut src| {
-                    let start = if index == 0 {
-                        self.first_start_secs
-                    } else {
-                        0.0
-                    };
-                    if start > 0.0 {
-                        src.seek(start)?;
+                    if start_at > 0.0 {
+                        src.seek(start_at)?;
                     }
-                    Ok((src, start))
+                    Ok((src, start_at))
                 });
             match opened {
                 Ok((src, start_secs)) => {
@@ -200,7 +456,7 @@ impl Pipeline {
                     self.next = Some(Slot {
                         src,
                         path,
-                        index,
+                        index: pos,
                         start_secs,
                         open_ms,
                     });
@@ -209,6 +465,12 @@ impl Pipeline {
             }
         }
     }
+}
+
+enum ReadOutcome {
+    Continue,
+    Finished,
+    Failed(String),
 }
 
 #[cfg(test)]
@@ -347,6 +609,172 @@ mod tests {
         let (out, events) = render_all(&mut p);
         assert_eq!(out.len(), 2000);
         assert!(events.iter().any(|e| matches!(e, Event::Failed { .. })));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn starts_of(p: &mut Pipeline, n: usize) -> Vec<(usize, std::path::PathBuf, u64)> {
+        let (mut buf, mut events) = (Vec::new(), Vec::new());
+        let mut starts = Vec::new();
+        for _ in 0..20_000 {
+            if starts.len() >= n {
+                break;
+            }
+            buf.clear();
+            let added = p.fill(&mut buf, 400, &mut events);
+            for e in events.drain(..) {
+                if let Event::Started {
+                    index,
+                    path,
+                    at_frame,
+                    ..
+                } = e
+                {
+                    starts.push((index, path, at_frame));
+                    if starts.len() >= n {
+                        return starts;
+                    }
+                }
+            }
+            if added == 0 {
+                break;
+            }
+        }
+        starts
+    }
+
+    #[test]
+    fn shuffle_is_a_deterministic_permutation_and_unshuffle_restores_order() {
+        let paths: Vec<PathBuf> = (0..6).map(|i| PathBuf::from(format!("t{i}.wav"))).collect();
+        let identity: Vec<usize> = (0..6).collect();
+        let seed = (1..200u64)
+            .find(|seed| {
+                let mut p = Pipeline::new(44100, 2);
+                p.reseed(*seed);
+                p.set_shuffle(true);
+                p.set_queue(paths.clone(), 0.0);
+                p.order != identity
+            })
+            .expect("some seed shuffles six tracks");
+        let mut once = Pipeline::new(44100, 2);
+        once.reseed(seed);
+        once.set_shuffle(true);
+        once.set_queue(paths.clone(), 0.0);
+        let mut twice = Pipeline::new(44100, 2);
+        twice.reseed(seed);
+        twice.set_shuffle(true);
+        twice.set_queue(paths.clone(), 0.0);
+        assert_eq!(once.order, twice.order, "same seed, same shuffle");
+        let mut sorted = once.order.clone();
+        sorted.sort();
+        assert_eq!(sorted, identity, "each track once");
+        once.set_shuffle(false);
+        assert_eq!(once.order, identity);
+        assert!(!once.shuffle);
+    }
+
+    #[test]
+    fn shuffle_keeps_the_current_track_and_permutes_only_the_rest() {
+        let dir = temp_dir("shuf-current");
+        let files: Vec<PathBuf> = (0..4)
+            .map(|i| {
+                let path = dir.join(format!("{i}.wav"));
+                write_wav(&path, 44100, 2, &sine(440.0, 44100, 0, 2000));
+                path
+            })
+            .collect();
+        let mut p = Pipeline::new(44100, 2);
+        p.set_queue(files.clone(), 0.0);
+        let mut buf = Vec::new();
+        let mut events = Vec::new();
+        assert!(p.fill(&mut buf, 100, &mut events) > 0);
+        assert_eq!(p.current.as_ref().unwrap().path, files[0]);
+        p.reseed(1);
+        p.set_shuffle(true);
+        assert_eq!(p.current.as_ref().unwrap().path, files[0]);
+        assert_eq!(p.order[0], 0, "the playing track stays put");
+        let mut rest = p.order[1..].to_vec();
+        rest.sort();
+        assert_eq!(rest, vec![1, 2, 3]);
+        p.set_shuffle(false);
+        assert_eq!(p.order, vec![0, 1, 2, 3]);
+        assert_eq!(
+            p.next_pos, 1,
+            "playback continues with the original next track"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn repeat_one_restarts_the_same_track_and_does_not_prime_the_next() {
+        let dir = temp_dir("repeat-one");
+        let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+        let stereo = |freq| {
+            sine(freq, 44100, 0, 800)
+                .into_iter()
+                .flat_map(|v| [v, v])
+                .collect::<Vec<_>>()
+        };
+        write_wav(&a, 44100, 2, &stereo(440.0));
+        write_wav(&b, 44100, 2, &stereo(880.0));
+        let mut p = Pipeline::new(44100, 2);
+        p.set_repeat(Repeat::One);
+        p.set_queue(vec![a.clone(), b], 0.0);
+        let starts = starts_of(&mut p, 2);
+        assert_eq!(starts.len(), 2, "{starts:?}");
+        assert_eq!(starts[0].1, a);
+        assert_eq!(starts[1].1, a);
+        assert_eq!(
+            starts[1].2, 800,
+            "the restart begins where the first copy ended"
+        );
+        assert!(
+            p.next.is_none(),
+            "repeat-one does not open the following track"
+        );
+        assert!(!p.is_done());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn repeat_all_wraps_to_the_first_track() {
+        let dir = temp_dir("repeat-all");
+        let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+        let stereo = |freq| {
+            sine(freq, 44100, 0, 600)
+                .into_iter()
+                .flat_map(|v| [v, v])
+                .collect::<Vec<_>>()
+        };
+        write_wav(&a, 44100, 2, &stereo(440.0));
+        write_wav(&b, 44100, 2, &stereo(880.0));
+        let mut p = Pipeline::new(44100, 2);
+        p.set_repeat(Repeat::All);
+        p.set_queue(vec![a.clone(), b.clone()], 0.0);
+        let starts = starts_of(&mut p, 3);
+        assert_eq!(starts.len(), 3, "{starts:?}");
+        assert_eq!(starts[0].1, a);
+        assert_eq!(starts[1].1, b);
+        assert_eq!(starts[2].1, a);
+        assert_eq!(starts[2].0, 0);
+        assert_eq!(starts[2].2, 1200);
+        assert!(!p.is_done());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn jump_starts_a_later_track_and_keeps_the_queue() {
+        let dir = temp_dir("jump");
+        let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+        write_wav(&a, 44100, 2, &sine(440.0, 44100, 0, 500));
+        write_wav(&b, 44100, 2, &sine(880.0, 44100, 0, 500));
+        let mut p = Pipeline::new(44100, 2);
+        p.set_queue(vec![a, b.clone()], 0.0);
+        p.jump(1).unwrap();
+        let starts = starts_of(&mut p, 1);
+        assert_eq!(starts.len(), 1);
+        assert_eq!((starts[0].0, starts[0].1.clone()), (1, b));
+        assert_eq!(p.queue_len(), 2);
+        assert!(p.jump(9).is_err());
         std::fs::remove_dir_all(dir).ok();
     }
 }

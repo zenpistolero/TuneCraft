@@ -32,14 +32,14 @@ pub mod tags;
 pub mod watch;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
-use audio::{Engine, Status};
+use audio::{Engine, PrevAction, Repeat, Status, previous_target};
 use db::{AlbumRow, Db, PlaylistInfo, SmartRules, Source, TrackRow};
 use settings::Settings;
 use stats::{PlayTracker, Playing, StatEvent};
@@ -68,6 +68,9 @@ pub(crate) struct App {
     api_error: Mutex<Option<String>>,
     /// Online cover lookups. Shared with the agent API so both use one rate limit and one job.
     pub(crate) covers: Arc<coverart::CoverState>,
+    /// Shuffle and repeat are remembered even while the sound card is closed.
+    shuffle: AtomicBool,
+    repeat: AtomicU8,
 }
 
 /// Lets the API server reach the app state from its own threads.
@@ -96,13 +99,15 @@ impl App {
             ffmpeg_installing: AtomicBool::new(false),
             ffmpeg_cancel: AtomicBool::new(false),
             covers: Arc::new(coverart::CoverState::new()),
+            shuffle: AtomicBool::new(false),
+            repeat: AtomicU8::new(Repeat::Off as u8),
         }
     }
 
     /// Current playback state. Never opens the audio device.
     fn status(&self) -> Status {
         let slot = self.player.lock().ok();
-        match slot.as_deref().and_then(|s| s.as_ref()) {
+        let mut status = match slot.as_deref().and_then(|s| s.as_ref()) {
             Some(engine) => engine.status(),
             None => Status {
                 state: "stopped",
@@ -114,8 +119,63 @@ impl App {
                 queue_len: 0,
                 underrun_frames: 0,
                 error: None,
+                shuffle: false,
+                repeat: Repeat::Off,
             },
+        };
+        // The app remembers the modes before the engine exists, and is the source of truth.
+        status.shuffle = self.shuffle.load(Ordering::Relaxed);
+        status.repeat = Repeat::from_u8(self.repeat.load(Ordering::Relaxed));
+        status
+    }
+
+    /// Previous restarts the current track after 3 seconds. Earlier than that it steps back
+    /// in the play order. Does not open the sound card when nothing is playing.
+    pub(crate) fn previous(&self) -> Result<(), String> {
+        let status = self.status();
+        if status.state == "stopped" {
+            return Err("nothing is playing".into());
         }
+        match previous_target(
+            status.position_secs,
+            status.index.unwrap_or(0),
+            status.queue_len,
+            status.repeat,
+        )? {
+            PrevAction::Restart => self.with_engine(|e| e.seek(0.0)),
+            PrevAction::Jump(pos) => {
+                self.note_user_skip();
+                self.with_engine(|e| e.jump(pos))
+            }
+        }
+    }
+
+    /// Shuffle on permutes the tracks that have not started. Off restores queue order.
+    /// Remembered while the sound card is closed, and applied on the next play.
+    pub(crate) fn set_shuffle(&self, on: bool) -> Result<(), String> {
+        self.shuffle.store(on, Ordering::Relaxed);
+        if let Some(engine) = self
+            .player
+            .lock()
+            .map_err(|_| "player lock poisoned".to_string())?
+            .as_ref()
+        {
+            engine.set_shuffle(on);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_repeat(&self, mode: Repeat) -> Result<(), String> {
+        self.repeat.store(mode as u8, Ordering::Relaxed);
+        if let Some(engine) = self
+            .player
+            .lock()
+            .map_err(|_| "player lock poisoned".to_string())?
+            .as_ref()
+        {
+            engine.set_repeat(mode);
+        }
+        Ok(())
     }
 
     /// Chooses the output device by name (None = system default), saves the choice and closes
@@ -151,7 +211,10 @@ impl App {
                 .clone();
             let devices = audio::list_output_devices()?;
             let chosen = audio::resolve_device(saved.as_deref(), &devices)?;
-            *slot = Some(Engine::open(Some(&chosen.device))?);
+            let engine = Engine::open(Some(&chosen.device))?;
+            engine.set_shuffle(self.shuffle.load(Ordering::Relaxed));
+            engine.set_repeat(Repeat::from_u8(self.repeat.load(Ordering::Relaxed)));
+            *slot = Some(engine);
             if let Ok(mut notice) = self.audio_notice.lock() {
                 *notice = chosen.notice;
             }
@@ -878,10 +941,47 @@ fn set_volume(app: State<App>, volume: f32) -> Result<(), String> {
     app.with_engine(|e| e.set_volume(volume))
 }
 
-/// Current playback state for the UI to poll. Never opens the audio device.
+/// Playback state plus the current track's title, artist and rating, for the toolbar.
+/// Never opens the audio device.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NowPlaying {
+    #[serde(flatten)]
+    status: Status,
+    title: Option<String>,
+    artist: Option<String>,
+    rating: Option<i64>,
+}
+
 #[tauri::command]
-fn status(app: State<App>) -> Status {
-    app.status()
+fn status(app: State<App>) -> NowPlaying {
+    let status = app.status();
+    let track = status.path.as_deref().and_then(|path| {
+        app.db()
+            .ok()
+            .and_then(|db| db.track_by_path(path).ok().flatten())
+    });
+    NowPlaying {
+        title: track.as_ref().and_then(|t| t.title.clone()),
+        artist: track.as_ref().and_then(|t| t.artist.clone()),
+        rating: track.as_ref().and_then(|t| t.rating),
+        status,
+    }
+}
+
+#[tauri::command]
+fn previous(app: State<App>) -> Result<(), String> {
+    app.previous()
+}
+
+#[tauri::command]
+fn set_shuffle(app: State<App>, on: bool) -> Result<(), String> {
+    app.set_shuffle(on)
+}
+
+#[tauri::command]
+fn set_repeat(app: State<App>, mode: String) -> Result<(), String> {
+    app.set_repeat(Repeat::parse(&mode)?)
 }
 
 /// Builds and runs the Tauri application.
@@ -974,8 +1074,11 @@ pub fn run() {
             coverart::cover_job_cancel,
             pause,
             resume,
+            previous,
             next,
             stop,
+            set_shuffle,
+            set_repeat,
             seek,
             set_volume,
             status,

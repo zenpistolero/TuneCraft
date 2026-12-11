@@ -214,8 +214,8 @@ fn write_json(mut stream: &TcpStream, status: u16, body: &Value) {
     let _ = stream.flush();
 }
 
-/// Sends a "status" event whenever the track, state, volume or queue changes, and a comment line
-/// every 15 seconds so idle connections are noticed when they break.
+/// Sends a "status" event whenever the track, state, volume, queue, shuffle or repeat changes,
+/// and a comment line every 15 seconds so idle connections are noticed when they break.
 fn stream_events(mut stream: &TcpStream, host: &dyn Host, stop: &AtomicBool) {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
     if stream.write_all(head.as_bytes()).is_err() {
@@ -227,8 +227,14 @@ fn stream_events(mut stream: &TcpStream, host: &dyn Host, stop: &AtomicBool) {
         let app = host.app();
         let st = app.status();
         let key = format!(
-            "{}|{:?}|{:?}|{}|{}",
-            st.state, st.path, st.index, st.volume, st.queue_len
+            "{}|{:?}|{:?}|{}|{}|{}|{}",
+            st.state,
+            st.path,
+            st.index,
+            st.volume,
+            st.queue_len,
+            st.shuffle,
+            st.repeat.as_str()
         );
         let chunk = if key != last {
             last = key;
@@ -613,6 +619,15 @@ mod tests {
         assert_eq!(call(&h, "POST", "/v1/previous", "").0, 409);
         assert_eq!(call(&h, "POST", "/v1/seek", r#"{"secs":5}"#).0, 409);
         assert_eq!(call(&h, "POST", "/v1/volume", r#"{"volume":7}"#).0, 400);
+        assert_eq!(call(&h, "POST", "/v1/shuffle", r#"{"on":true}"#).0, 200);
+        assert_eq!(call(&h, "POST", "/v1/shuffle", "{}").0, 400);
+        assert_eq!(call(&h, "POST", "/v1/repeat", r#"{"mode":"one"}"#).0, 200);
+        assert_eq!(call(&h, "POST", "/v1/repeat", r#"{"mode":"song"}"#).0, 400);
+        let (_, st) = call(&h, "GET", "/v1/status", "");
+        assert_eq!(
+            (st["shuffle"].as_bool(), st["repeat"].as_str()),
+            (Some(true), Some("one"))
+        );
         assert!(
             h.app().player.lock().unwrap().is_none(),
             "the audio device stayed closed"

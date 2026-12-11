@@ -2,10 +2,10 @@
 //!
 //! - [`decode`]: one file as f32 samples at the device rate and channel count (symphonia + rubato)
 //! - [`pipeline`]: the track queue; pre-opens the next track so samples flow with no gap
-//! - [`engine`]: worker thread plus the cpal output callback, with play/pause/next/seek/volume
+//! - [`engine`]: worker thread plus the cpal output callback, with play/pause/next/previous/seek/volume/shuffle/repeat
 //!
-//! Still to come: ReplayGain, shuffle and repeat, device selection, exclusive mode (WASAPI /
-//! CoreAudio). Playback must stay in Rust, never in the webview.
+//! Still to come: ReplayGain and exclusive-mode output (WASAPI / CoreAudio).
+//! Playback must stay in Rust, never in the webview.
 
 pub mod decode;
 pub mod engine;
@@ -15,6 +15,80 @@ pub use engine::{Engine, Status, Transition};
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use serde::Serialize;
+
+/// How playback continues after the queue's last track.
+///
+/// `All` replays the current play order (a shuffled order stays shuffled until shuffle is
+/// toggled). `One` restarts the current track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(u8)]
+pub enum Repeat {
+    #[default]
+    Off = 0,
+    All = 1,
+    One = 2,
+}
+
+impl Repeat {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::All,
+            2 => Self::One,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::All => "all",
+            Self::One => "one",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "all" => Ok(Self::All),
+            "one" => Ok(Self::One),
+            _ => Err("repeat must be off, all or one".into()),
+        }
+    }
+}
+
+/// Where the Previous control goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrevAction {
+    /// Seek to the start of the current track.
+    Restart,
+    /// Jump to this position in the play order.
+    Jump(usize),
+}
+
+/// Past 3 seconds, Previous restarts the current track. Otherwise it steps back one
+/// position in the play order. With repeat-all, the first track wraps to the last.
+pub fn previous_target(
+    position_secs: f64,
+    index: usize,
+    queue_len: usize,
+    repeat: Repeat,
+) -> Result<PrevAction, String> {
+    if queue_len == 0 {
+        return Err("nothing is playing".into());
+    }
+    let index = index.min(queue_len - 1);
+    if position_secs > 3.0 {
+        return Ok(PrevAction::Restart);
+    }
+    if index > 0 {
+        return Ok(PrevAction::Jump(index - 1));
+    }
+    if repeat == Repeat::All && queue_len > 1 {
+        return Ok(PrevAction::Jump(queue_len - 1));
+    }
+    Ok(PrevAction::Restart)
+}
 
 /// An audio output device as shown to the UI.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -245,5 +319,38 @@ mod tests {
             );
         }
         assert!(devices.iter().filter(|d| d.is_default).count() <= 1);
+    }
+
+    #[test]
+    fn previous_restarts_after_three_seconds_and_wraps_only_on_repeat_all() {
+        assert_eq!(
+            previous_target(10.0, 2, 5, Repeat::Off).unwrap(),
+            PrevAction::Restart
+        );
+        assert_eq!(
+            previous_target(3.0, 2, 5, Repeat::Off).unwrap(),
+            PrevAction::Jump(1)
+        );
+        assert_eq!(
+            previous_target(0.5, 0, 5, Repeat::Off).unwrap(),
+            PrevAction::Restart
+        );
+        assert_eq!(
+            previous_target(0.5, 0, 5, Repeat::All).unwrap(),
+            PrevAction::Jump(4)
+        );
+        assert_eq!(
+            previous_target(0.0, 0, 1, Repeat::All).unwrap(),
+            PrevAction::Restart
+        );
+        assert_eq!(
+            previous_target(1.0, 3, 4, Repeat::One).unwrap(),
+            PrevAction::Jump(2)
+        );
+        assert!(previous_target(0.0, 0, 0, Repeat::Off).is_err());
+        assert_eq!(Repeat::parse("ALL").unwrap(), Repeat::All);
+        assert!(Repeat::parse("song").is_err());
+        assert_eq!(Repeat::from_u8(9), Repeat::Off);
+        assert_eq!(Repeat::One.as_str(), "one");
     }
 }
