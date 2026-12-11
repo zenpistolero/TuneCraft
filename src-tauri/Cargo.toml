@@ -46,5 +46,9 @@ opt-level = 3
 panic = "abort"
 strip = true
 
+# Smaller debug builds: keep line tables for backtraces, no debug info for dependencies.
+[profile.dev]
+debug = "line-tables-only"
 
-
+[profile.dev.package."*"]
+debug = false
