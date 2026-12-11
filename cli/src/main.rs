@@ -104,6 +104,24 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<DeviceCmd>,
     },
+    /// Look up album covers online (MusicBrainz and the Cover Art Archive)
+    FetchArt {
+        /// Album name (use with --artist)
+        #[arg(long, requires = "artist")]
+        album: Option<String>,
+        /// Album artist (use with --album)
+        #[arg(long, requires = "album")]
+        artist: Option<String>,
+        /// Start the background search for albums that have no cover
+        #[arg(long, conflicts_with_all = ["album", "artist", "cancel"])]
+        missing: bool,
+        /// With --missing, also search again where an earlier search found nothing
+        #[arg(long, requires = "missing")]
+        retry: bool,
+        /// Stop the background search after the album it is on
+        #[arg(long, conflicts_with_all = ["album", "artist", "missing"])]
+        cancel: bool,
+    },
     /// Print playback changes as they happen (Ctrl+C to stop)
     Events,
     /// Run the MCP (Model Context Protocol) server on stdin/stdout
@@ -602,6 +620,53 @@ fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
                 Box::new(|_, o| writeln!(o, "ok")),
             )
         }
+        Cmd::FetchArt {
+            album,
+            artist,
+            missing,
+            retry,
+            cancel,
+        } => {
+            let (reply, human): (Value, Human) = if *cancel {
+                (
+                    ok(api, "POST", "/v1/art/cancel", None)?,
+                    Box::new(|_, o| {
+                        writeln!(o, "The cover search will stop after the album it is on.")
+                    }),
+                )
+            } else if *missing {
+                (
+                    ok(
+                        api,
+                        "POST",
+                        "/v1/art/fetch",
+                        Some(json!({ "missing": true, "retryNone": *retry })),
+                    )?,
+                    Box::new(|_, o| {
+                        writeln!(
+                            o,
+                            "Started looking up albums that have no cover. Run \"tunecraft fetch-art\" to see progress."
+                        )
+                    }),
+                )
+            } else if let (Some(album), Some(artist)) = (album, artist) {
+                (
+                    ok(
+                        api,
+                        "POST",
+                        "/v1/art/fetch",
+                        Some(json!({ "album": album, "albumArtist": artist })),
+                    )?,
+                    Box::new(print_fetch),
+                )
+            } else {
+                (ok(api, "GET", "/v1/art", None)?, Box::new(print_art_status))
+            };
+            if json_out {
+                return writeln!(out, "{reply}").map_err(w);
+            }
+            return human(&reply, out).map_err(w);
+        }
         Cmd::Events | Cmd::Mcp => return Err("handled elsewhere".into()),
     };
     if json_out {
@@ -609,6 +674,61 @@ fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
     } else {
         human(&reply, out).map_err(w)
     }
+}
+
+fn print_fetch(v: &Value, o: &mut dyn Write) -> std::io::Result<()> {
+    let outcome = v["outcome"].as_str().unwrap_or("?");
+    let what = match outcome {
+        "applied" => "Cover saved",
+        "review" => "Cover saved for review",
+        "none" => "No cover found",
+        _ => outcome,
+    };
+    write!(
+        o,
+        "{what}: {} — {}",
+        v["albumArtist"].as_str().unwrap_or("?"),
+        v["album"].as_str().unwrap_or("?")
+    )?;
+    if let Some(c) = v["confidence"].as_f64() {
+        write!(o, " ({:.0}% match)", c * 100.0)?;
+    }
+    writeln!(o)?;
+    if v["hasLocal"] == true {
+        writeln!(
+            o,
+            "This album already has art in its files or folder, which is still what is shown."
+        )?;
+    }
+    Ok(())
+}
+
+fn print_art_status(v: &Value, o: &mut dyn Write) -> std::io::Result<()> {
+    writeln!(
+        o,
+        "Online covers: {}",
+        if v["enabled"] == true { "on" } else { "off" }
+    )?;
+    writeln!(
+        o,
+        "Job: {} ({} / {})",
+        v["phase"].as_str().unwrap_or("idle"),
+        v["done"].as_u64().unwrap_or(0),
+        v["total"].as_u64().unwrap_or(0)
+    )?;
+    if let Some(cur) = v["current"].as_str() {
+        writeln!(o, "Looking up: {cur}")?;
+    }
+    if let Some(msg) = v["message"].as_str() {
+        writeln!(o, "{msg}")?;
+    }
+    writeln!(
+        o,
+        "Saved: {} covers, {} waiting for review, {} not found",
+        v["totalApplied"].as_i64().unwrap_or(0),
+        v["totalReview"].as_i64().unwrap_or(0),
+        v["totalNone"].as_i64().unwrap_or(0)
+    )
 }
 
 fn print_track(t: &Value, o: &mut dyn Write) -> std::io::Result<()> {
@@ -842,6 +962,27 @@ mod tests {
             "names resolve to ids"
         );
         assert!(run_args(&["--json", "status"]).1.starts_with('{'));
+        assert_eq!(
+            run_args(&[
+                "fetch-art",
+                "--album",
+                "Kind of Blue",
+                "--artist",
+                "Miles Davis"
+            ])
+            .0,
+            vec![r#"POST /v1/art/fetch {"album":"Kind of Blue","albumArtist":"Miles Davis"}"#]
+        );
+        assert_eq!(
+            run_args(&["fetch-art", "--missing", "--retry"]).0,
+            vec![r#"POST /v1/art/fetch {"missing":true,"retryNone":true}"#]
+        );
+        assert_eq!(
+            run_args(&["fetch-art", "--cancel"]).0,
+            vec!["POST /v1/art/cancel "]
+        );
+        assert_eq!(run_args(&["fetch-art"]).0, vec!["GET /v1/art "]);
+        assert!(run_args(&["--json", "fetch-art"]).1.starts_with('{'));
     }
 
     #[test]
@@ -852,6 +993,11 @@ mod tests {
             "album needs artist"
         );
         assert!(Cli::try_parse_from(["tunecraft", "nonsense"]).is_err());
+        assert!(
+            Cli::try_parse_from(["tunecraft", "fetch-art", "--album", "Blue"]).is_err(),
+            "album needs artist"
+        );
+        assert!(Cli::try_parse_from(["tunecraft", "fetch-art", "--missing", "--cancel"]).is_err());
         assert!(seek_body("abc").is_err());
     }
 }

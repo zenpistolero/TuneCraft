@@ -1,9 +1,12 @@
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ProgressLine, mb, useFfmpeg } from "./ffmpeg";
+import type { RelinkLogRow } from "./types";
 
-/** The Settings window. It will grow tabs (see ROADMAP.md); for now it has "Extra formats". */
+/** The Settings window. It will grow more tabs (see ROADMAP.md). */
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
+  const [tab, setTab] = useState<"formats" | "library">("formats");
   const { status, progress, error, setError, refresh, install } = useFfmpeg();
   const act = (cmd: string, args?: Record<string, unknown>) =>
     invoke(cmd, args).then(() => setError(null)).catch((e) => setError(String(e))).finally(refresh);
@@ -21,8 +24,16 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <button onClick={onClose}>Close</button>
         </div>
         <div className="tabs">
-          <button className="tab active">Extra formats</button>
+          <button className={"tab" + (tab === "formats" ? " active" : "")} onClick={() => setTab("formats")}>
+            Extra formats
+          </button>
+          <button className={"tab" + (tab === "library" ? " active" : "")} onClick={() => setTab("library")}>
+            Library
+          </button>
         </div>
+        {tab === "library" ? (
+          <LibraryTab />
+        ) : (
         <section>
           <h3>Extra formats (FFmpeg)</h3>
           <p className="muted">
@@ -95,7 +106,96 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             </>
           )}
         </section>
+        )}
       </div>
     </div>
+  );
+}
+
+/** Missing-file history and the log of files matched after a move or copy. */
+function LibraryTab() {
+  const [orphans, setOrphans] = useState<number | null>(null);
+  const [log, setLog] = useState<RelinkLogRow[] | null>(null);
+  const [days, setDays] = useState(30);
+  const [confirming, setConfirming] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = () => {
+    invoke<number>("orphan_count").then(setOrphans).catch((e) => setError(String(e)));
+    invoke<RelinkLogRow[]>("relink_log", { limit: 100 }).then(setLog).catch((e) => setError(String(e)));
+  };
+  useEffect(load, []);
+
+  const forget = () => {
+    setConfirming(false);
+    invoke<number>("purge_orphans", { olderThanDays: days })
+      .then((n) => {
+        setNote("Forgot " + n + (n === 1 ? " missing file." : " missing files."));
+        setError(null);
+        load();
+      })
+      .catch((e) => setError(String(e)));
+  };
+
+  return (
+    <section>
+      <h3>Missing files</h3>
+      <p className="muted">
+        When a file disappears, TuneCraft keeps its rating, play count, favorite mark and custom fields, in case it
+        comes back under a new name. Forgetting a missing file drops that history. Playlist rows for it stay, but they
+        show as missing. This cannot be undone.
+      </p>
+      <p>{orphans === null ? "Loading…" : orphans + (orphans === 1 ? " missing file is remembered." : " missing files are remembered.")}</p>
+      <label>
+        Missing for at least{" "}
+        <input
+          className="days"
+          type="number"
+          min={0}
+          value={days}
+          onChange={(e) => {
+            setDays(Math.max(0, Number(e.target.value) || 0));
+            setConfirming(false);
+          }}
+        />{" "}
+        days (0 means all of them)
+      </label>
+      {confirming ? (
+        <div className="ff-buttons">
+          <span>Forget the history of files missing for at least {days === 0 ? "any time" : days + " days"}?</span>
+          <button className="primary" onClick={forget}>Forget them</button>
+          <button onClick={() => setConfirming(false)}>Cancel</button>
+        </div>
+      ) : (
+        <div className="ff-buttons">
+          <button onClick={() => setConfirming(true)} disabled={!orphans}>Forget missing files…</button>
+        </div>
+      )}
+      {note && <p>{note}</p>}
+      {error && <p className="error">{error}</p>}
+
+      <h3>Matched moves and copies</h3>
+      <p className="muted">
+        When a file is renamed, moved, or copied, TuneCraft can carry its rating and play counts to the new file.
+        The newest matches are listed here.
+      </p>
+      {log === null && <p>Loading…</p>}
+      {log?.length === 0 && <p className="muted">No matches yet.</p>}
+      {log && log.length > 0 && (
+        <ul className="relink">
+          {log.map((row) => (
+            <li key={row.id}>
+              <div>
+                <strong>{row.kind === "copied" ? "Copied" : "Moved or renamed"}</strong>
+                <span className="muted"> {new Date(row.at).toLocaleString()}</span>
+              </div>
+              <div className="path muted" title={row.hash}>{row.fromPath}</div>
+              <div className="path">→ {row.toPath}</div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }

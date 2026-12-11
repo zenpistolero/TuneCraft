@@ -37,7 +37,7 @@ pub fn handle(api: &dyn Api, msg: &Value) -> Option<Value> {
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": false } },
                     "serverInfo": { "name": "tunecraft", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": "Controls the TuneCraft music player running on this computer. Start with get_status or search_tracks. Ratings are stars (0-5, half steps)."
+                    "instructions": "Controls the TuneCraft music player running on this computer. Start with get_status or search_tracks. Ratings are stars (0-5, half steps). fetch_art looks up covers online only after the user has turned Online covers on in the app."
                 }),
             )
         }

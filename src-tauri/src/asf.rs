@@ -78,6 +78,21 @@ const DATA_OBJECT: [u8; 16] = guid(
     0x11CF,
     [0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C],
 );
+/// Content Encryption Object (ASF specification): the file's packets are encrypted.
+const CONTENT_ENCRYPTION: [u8; 16] = guid(
+    0x2211B3FB,
+    0xBD23,
+    0x11D2,
+    [0xB4, 0xB7, 0x00, 0xA0, 0xC9, 0x55, 0xFC, 0x6E],
+);
+/// Extended Content Encryption Object (ASF specification), usually inside the Header Extension.
+/// Windows Media DRM files carry this instead of, or as well as, the Content Encryption Object.
+const EXTENDED_CONTENT_ENCRYPTION: [u8; 16] = guid(
+    0x298AE614,
+    0x2622,
+    0x4C17,
+    [0xB9, 0x35, 0xDA, 0xE0, 0x7E, 0xE9, 0x28, 0x9C],
+);
 
 /// Size of the header (GUID and size) every object starts with.
 const OBJECT_HEADER: usize = 24;
@@ -128,6 +143,9 @@ pub struct AsfInfo {
     pub data_len: u64,
     /// The front cover (or the first picture), when asked for with read_with_picture.
     pub picture: Option<Vec<u8>>,
+    /// True when the file is DRM-protected and cannot be decoded. Set when the header contains a
+    /// Content Encryption or Extended Content Encryption object, or an Is_Protected attribute.
+    pub drm: bool,
 }
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
@@ -415,6 +433,8 @@ fn parse_header(body: &[u8], want_picture: bool) -> AsfInfo {
             }
         } else if id == METADATA || id == METADATA_LIBRARY {
             parse_metadata(b, &mut attrs);
+        } else if id == CONTENT_ENCRYPTION || id == EXTENDED_CONTENT_ENCRYPTION {
+            info.drm = true;
         }
     }
 
@@ -447,6 +467,11 @@ fn parse_header(body: &[u8], want_picture: bool) -> AsfInfo {
     info.rating = get("WM/SharedUserRating")
         .and_then(Attr::number)
         .and_then(rating_from_shared);
+    // Windows Media writes Is_Protected (a boolean) on DRM files that may omit the encryption
+    // objects above. "1" and "true" both count; "0" does not.
+    if !info.drm && protected_attribute(&attrs) {
+        info.drm = true;
+    }
 
     let mut best: Option<(u8, &[u8])> = None;
     for a in attrs
@@ -469,6 +494,22 @@ fn parse_header(body: &[u8], want_picture: bool) -> AsfInfo {
         info.duration_ms = Some(play_ms.saturating_sub(preroll_ms) as i64);
     }
     info
+}
+
+/// True when the named attribute says the file is protected.
+fn protected_attribute(attrs: &[Attr<'_>]) -> bool {
+    attrs.iter().any(|a| {
+        (a.name.eq_ignore_ascii_case("Is_Protected")
+            || a.name.eq_ignore_ascii_case("WM/Is_Protected"))
+            && a.text()
+                .is_some_and(|t| t == "1" || t.eq_ignore_ascii_case("true"))
+    })
+}
+
+/// True when the file is a DRM-protected WMA/ASF. A file that is not ASF, or that cannot be
+/// read, is not reported as protected (playback then fails for the ordinary reason).
+pub fn is_drm_protected(path: &Path) -> bool {
+    read(path).is_ok_and(|info| info.drm)
 }
 
 /// The embedded picture of an ASF file (front cover preferred).
@@ -529,6 +570,10 @@ pub mod testing {
         pub library: Vec<(&'static str, u16, Vec<u8>)>,
         pub format_tag: u16,
         pub packets: Vec<u8>,
+        /// Insert a Content Encryption Object (the file is DRM-protected).
+        pub content_encryption: bool,
+        /// Insert an Extended Content Encryption Object inside the Header Extension.
+        pub extended_encryption: bool,
     }
 
     impl Default for Builder {
@@ -541,6 +586,8 @@ pub mod testing {
                 library: Vec::new(),
                 format_tag: 0x0161,
                 packets: (0..4000u32).map(|i| (i * 31 % 251) as u8).collect(),
+                content_encryption: false,
+                extended_encryption: false,
             }
         }
     }
@@ -602,19 +649,29 @@ pub mod testing {
                 ml.extend_from_slice(&n);
                 ml.extend_from_slice(value);
             }
-            let inner = object(METADATA_LIBRARY, &ml);
+            let mut nested = object(METADATA_LIBRARY, &ml);
+            if self.extended_encryption {
+                nested.extend(object(EXTENDED_CONTENT_ENCRYPTION, &[]));
+            }
             let mut he = vec![0u8; 16]; // reserved GUID
             he.extend_from_slice(&6u16.to_le_bytes());
-            he.extend_from_slice(&(inner.len() as u32).to_le_bytes());
-            he.extend_from_slice(&inner);
+            he.extend_from_slice(&(nested.len() as u32).to_le_bytes());
+            he.extend_from_slice(&nested);
 
-            let mut header_body = 5u32.to_le_bytes().to_vec(); // object count
+            let mut count = 5u32;
+            let mut encrypted = Vec::new();
+            if self.content_encryption {
+                encrypted.extend(object(CONTENT_ENCRYPTION, &[]));
+                count += 1;
+            }
+            let mut header_body = count.to_le_bytes().to_vec(); // object count
             header_body.extend_from_slice(&[1, 2]); // reserved
             header_body.extend(object(FILE_PROPERTIES, &fp));
             header_body.extend(object(STREAM_PROPERTIES, &sp));
             header_body.extend(object(CONTENT_DESCRIPTION, &cd));
             header_body.extend(object(EXTENDED_CONTENT, &ec));
             header_body.extend(object(HEADER_EXTENSION, &he));
+            header_body.extend(encrypted);
             let mut file = object(HEADER_GUID, &header_body);
             let mut data = vec![0u8; 26];
             data.extend_from_slice(&self.packets);
@@ -732,9 +789,10 @@ mod tests {
         let p = write("plain.wma", &Builder::default().build());
         let i = read(&p).unwrap();
         assert_eq!(
-            (i.codec.as_deref(), i.has_art, i.rating, i.track_no),
-            (Some("WMA"), false, None, None)
+            (i.codec.as_deref(), i.has_art, i.rating, i.track_no, i.drm),
+            (Some("WMA"), false, None, None, false)
         );
+        assert!(!is_drm_protected(&p));
         assert!(
             read(&write(
                 "junk.wma",
@@ -755,6 +813,42 @@ mod tests {
             "header without a data object"
         );
         assert!(is_asf(&b) && !is_asf(b"RIFF"));
+        assert!(!is_drm_protected(&write(
+            "not-asf.wma",
+            b"this is not an asf file"
+        )));
+    }
+
+    #[test]
+    fn drm_protection_is_detected_and_a_clear_flag_is_not() {
+        let content = Builder {
+            content_encryption: true,
+            ..Builder::default()
+        };
+        let p = write("content-enc.wma", &content.build());
+        assert!(read(&p).unwrap().drm && is_drm_protected(&p));
+
+        let extended = Builder {
+            extended_encryption: true,
+            ..Builder::default()
+        };
+        let p = write("ext-enc.wma", &extended.build());
+        assert!(read(&p).unwrap().drm, "extended encryption object");
+
+        let flag = Builder {
+            extra: vec![("Is_Protected", 2, 1u32.to_le_bytes().to_vec())],
+            ..Builder::default()
+        };
+        assert!(read(&write("flag.wma", &flag.build())).unwrap().drm);
+
+        let clear = Builder {
+            extra: vec![("Is_Protected", 2, 0u32.to_le_bytes().to_vec())],
+            ..Builder::default()
+        };
+        assert!(
+            !read(&write("clear.wma", &clear.build())).unwrap().drm,
+            "Is_Protected = 0 is not DRM"
+        );
     }
 
     #[test]

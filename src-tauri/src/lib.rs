@@ -32,8 +32,8 @@ pub mod tags;
 pub mod watch;
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -66,6 +66,8 @@ pub(crate) struct App {
     api: Mutex<Option<api::server::Server>>,
     /// Why the API could not start (a port in use, for example).
     api_error: Mutex<Option<String>>,
+    /// Online cover lookups. Shared with the agent API so both use one rate limit and one job.
+    pub(crate) covers: Arc<coverart::CoverState>,
 }
 
 /// Lets the API server reach the app state from its own threads.
@@ -93,6 +95,7 @@ impl App {
             api_error: Mutex::new(None),
             ffmpeg_installing: AtomicBool::new(false),
             ffmpeg_cancel: AtomicBool::new(false),
+            covers: Arc::new(coverart::CoverState::new()),
         }
     }
 
@@ -900,7 +903,6 @@ pub fn run() {
                     ffmpeg::setup::apply(&s, &app.data_dir);
                 }
             }
-            app.manage(coverart::CoverState::new());
             let handle = app.handle().clone();
             api_apply(&handle);
             restart_watcher(&handle);

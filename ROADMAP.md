@@ -14,7 +14,8 @@ Keep ratings, favorites, counts, custom fields and playlist membership when file
 - An audio-content hash per track (the audio data only, so tag edits, renames and moves do not change it), computed in the background after a scan, incrementally and resumable.
 - Files that disappear become orphans (their user data and playlist entries are kept). A new file with a matching hash takes the history back; a new copy of a file that still exists inherits it by copy. Every relink is logged.
 - Cover finder gains the Windows Media Player file names and more image formats.
-- Still to do for this feature, on the settings page: a "forget missing files" button (the `purge_orphans` command exists), a relink history view (`relink_log`), and a manual "these two files are the same song" link for re-encodes (needs acoustic fingerprinting, below).
+- Settings → Library: a "forget missing files" button (asks for confirmation, then calls `purge_orphans`) and a relink history view (`relink_log`).
+- Still to do: a manual "these two files are the same song" link for re-encodes (needs acoustic fingerprinting, below).
 
 ## Phase 1 — MVP alpha (4–6 weeks, Windows first)
 - Library (done so far: ratings (stars, half-star capable), favorite and 4 custom fields in the database that survive rescans, column chooser, multi-column sort; one folder, background scan, folder watching that rescans on add, change and remove, SQLite + FTS5, incremental rescan, virtualized songs table, device choice with fallback to a non-HDMI output, play and skip counts): multiple folders, tolerate offline drives, import iTunes/Apple Music library XML (play counts, ratings, playlists)
@@ -50,8 +51,8 @@ Goes on top of the Phase 3 organizer, renamer, duplicate finder and MusicBrainz 
 
 ## Agent control (built, except OS media controls)
 One local API core (localhost HTTP + server-sent events, off by default, bearer token) that owns playback and library actions, with thin layers on top. See [docs/AGENT_CONTROL.md](docs/AGENT_CONTROL.md).
-- **MCP server:** done. `tunecraft mcp` exposes 26 tools (play, pause, next, queue, search, rate, favorite, custom fields, playlists, devices).
-- **`tunecraft` CLI:** done. Talks to the running app through the same API; `--json` for agents.
+- **MCP server:** done. `tunecraft mcp` exposes 27 tools (play, pause, next, queue, search, rate, favorite, custom fields, playlists, devices, `fetch_art`).
+- **`tunecraft` CLI:** done. Talks to the running app through the same API; `--json` for agents. `fetch-art` looks up album covers (one album, or the background search for albums that have none).
 - **OS media controls (still planned):** SMTC (System Media Transport Controls) on Windows, MPRIS (Media Player Remote Interfacing Specification) on Linux, Now Playing on macOS.
 - The bring-your-own-key AI playlists and library assistant call the same actions, so they get the same preview and undo rules.
 - **Skins and alternate layouts are planned,** so playback and library logic stay in Rust behind this API and never depend on the UI.
@@ -104,7 +105,7 @@ One page, many tabs, kept simple. Planned tabs: General, Library, Organization l
 - The goal: many tabs, but every tab short, searchable and safe, so the page stays straightforward.
 
 ## Online art sources (built: MusicBrainz and Cover Art Archive)
-- **Done:** MusicBrainz release search plus Cover Art Archive front covers, no key. Off by default (Albums → Online covers). A per-album "Find cover online" picker, and a background "Fetch missing covers" job (one request per second, cancel and resume) that applies confident matches, queues likely ones for review, and never overrides local art. Matches (release id, confidence, status) are stored on the user-data side. A provider trait is in place for the planned sources below. The now-playing bar shows the current album's cover too.
+- **Done:** MusicBrainz release search plus Cover Art Archive front covers, no key. Off by default (Albums → Online covers). A per-album "Find cover online" picker, and a background "Fetch missing covers" job (one request per second, cancel and resume) that applies confident matches, queues likely ones for review, and never overrides local art. Matches (release id, confidence, status) are stored on the user-data side. A provider trait is in place for the planned sources below. The now-playing bar shows the current album's cover too. The same lookup is available to scripts and agents (`tunecraft fetch-art`, the `fetch_art` MCP tool, `POST /v1/art/fetch`) and stays off until Online covers is on.
 - **Still to do:** use a MusicBrainz release id from file tags or an acoustic fingerprint instead of a name search; a "check for better art" option; Discogs, Last.fm and fanart.tv providers.
 - **Cover Art Archive** (MusicBrainz) is the default: it needs no key. Respect MusicBrainz's limit of 1 request per second, send a proper User-Agent (app name, version and a contact URL), and look albums up by MusicBrainz release id (from file tags, a fingerprint match, or a search by artist and album).
 - **Cache for display only:** downloaded art lives in the thumbnail cache in the app data folder. It is never bundled or redistributed, and never written into the music folder unless the user chooses the sidecar or embed levels.
@@ -119,7 +120,7 @@ One page, many tabs, kept simple. Planned tabs: General, Library, Organization l
 - **Key setup walkthrough:** when the user turns the service on, a settings dialog explains what the AcoustID key is for, opens https://acoustid.org/new-application (it needs a free MusicBrainz login), and lets them paste and test the key. The same dialog covers the optional AI key (OpenRouter free models, another OpenAI-compatible provider, or a local Ollama model with no key). Keys are stored locally. Without an AI key the job still runs and leaves conflicts for manual review.
 
 ## Optional FFmpeg fallback decoder (built, opt-in)
-Status: built. Settings can download a checksum-verified static build into the app data folder (or use one on the PATH or a chosen path), playing a WMA without it offers to download it, WMA tags and art come from our own ASF reader, and DRM-protected WMA files are skipped (they cannot be decoded). Original plan:
+Status: built. Settings can download a checksum-verified static build into the app data folder (or use one on the PATH or a chosen path), playing a WMA without it offers to download it, WMA tags and art come from our own ASF reader, and DRM-protected WMA files are refused with a plain-language message (the ASF header says they are locked, and FFmpeg cannot unlock them either). Original plan:
 Chris's library has about 17,900 WMA files (84 GB, 528 of them WMA Lossless) that symphonia cannot decode, and he is keeping them as WMA. They need to be playable without changing TuneCraft's MIT license.
 - **Opt-in, never bundled.** Settings button "Enable extra formats (FFmpeg)" downloads an official static FFmpeg build on demand (gyan.dev or BtbN on Windows, the equivalent official builds on macOS and Linux), verifies its checksum, and stores it in the app data directory. Nothing FFmpeg is shipped with TuneCraft, so TuneCraft stays MIT (the same approach Audacity uses).
 - **Sidecar process.** FFmpeg runs as a separate process that decodes to PCM and streams it to the existing cpal output. It is used only when symphonia cannot decode a file, so everything symphonia handles keeps the normal gapless path. Gapless and seeking across the sidecar need a design pass.

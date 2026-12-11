@@ -21,7 +21,7 @@ import type {
   SmartRules,
   Source,
 } from "./types";
-import { NEEDS_FFMPEG } from "./types";
+import { DRM_WMA, NEEDS_FFMPEG } from "./types";
 import "./App.css";
 
 type View =
@@ -84,6 +84,7 @@ function App() {
   // A play request that needs FFmpeg while it is off: the dialog offers to enable it, then replays it.
   const [ffmpegPrompt, setFfmpegPrompt] = useState<{ file: string | null; retry: [string, Record<string, unknown> | undefined] | null } | null>(null);
   const lastPrompted = useRef("");
+  const lastDrm = useRef("");
   const askFfmpegRef = useRef<(m: string, r: [string, Record<string, unknown> | undefined] | null) => void>(() => {});
 
   const fail = (e: unknown) => setError(String(e));
@@ -112,10 +113,25 @@ function App() {
       invoke<PlayerStatus>("status")
         .then((s) => {
           setStatus(s);
-          // A file in the middle of the queue needed FFmpeg and was skipped: offer it once per file.
-          if (s.error && s.error.includes(NEEDS_FFMPEG) && s.error !== lastPrompted.current) {
-            lastPrompted.current = s.error;
-            askFfmpegRef.current(s.error, null);
+          // A DRM-protected WMA cannot be played. Say so in plain language, once per file.
+          if (s.error && s.error.includes(DRM_WMA)) {
+            if (s.error !== lastDrm.current) {
+              lastDrm.current = s.error;
+              const mark = DRM_WMA + ": ";
+              const at = s.error.indexOf(mark);
+              setError(
+                at >= 0
+                  ? s.error.slice(at + mark.length)
+                  : "This file is protected by DRM (Digital Rights Management) and cannot be played. The audio is locked in the file, and TuneCraft cannot unlock it.",
+              );
+            }
+          } else {
+            lastDrm.current = "";
+            // A file in the middle of the queue needed FFmpeg and was skipped: offer it once per file.
+            if (s.error && s.error.includes(NEEDS_FFMPEG) && s.error !== lastPrompted.current) {
+              lastPrompted.current = s.error;
+              askFfmpegRef.current(s.error, null);
+            }
           }
         })
         .catch(() => {});

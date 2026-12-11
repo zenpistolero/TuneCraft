@@ -89,9 +89,11 @@ pub trait ArtProvider: Send + Sync {
     fn image(&self, c: &Candidate, px: u32, prefer: Prefer) -> Result<Option<Vec<u8>>, String>;
 }
 
-/// Shared state of the online art feature.
+/// Shared state of the online art feature. One instance lives on [crate::App], so the Albums
+/// view and the agent API share one provider (and therefore one MusicBrainz rate limit) and
+/// one background job.
 pub struct CoverState {
-    provider: Arc<musicbrainz::MusicBrainz>,
+    provider: Mutex<Arc<dyn ArtProvider>>,
     running: AtomicBool,
     cancel: AtomicBool,
     progress: Mutex<JobProgress>,
@@ -99,8 +101,10 @@ pub struct CoverState {
 
 impl CoverState {
     pub fn new() -> Self {
+        let provider: Arc<dyn ArtProvider> =
+            Arc::new(musicbrainz::MusicBrainz::new(env!("CARGO_PKG_VERSION")));
         Self {
-            provider: Arc::new(musicbrainz::MusicBrainz::new(env!("CARGO_PKG_VERSION"))),
+            provider: Mutex::new(provider),
             running: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
             progress: Mutex::new(JobProgress {
@@ -108,6 +112,19 @@ impl CoverState {
                 ..JobProgress::default()
             }),
         }
+    }
+
+    fn provider(&self) -> Arc<dyn ArtProvider> {
+        self.provider
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Swaps the provider. Tests use this so a fetch does not call MusicBrainz.
+    #[cfg(test)]
+    pub(crate) fn set_provider(&self, provider: Arc<dyn ArtProvider>) {
+        *self.provider.lock().unwrap_or_else(|e| e.into_inner()) = provider;
     }
 }
 
@@ -171,7 +188,6 @@ pub(crate) fn cover_album_info(
 #[tauri::command]
 pub(crate) async fn cover_search(
     app: State<'_, App>,
-    cover: State<'_, CoverState>,
     album_artist: String,
     album: String,
 ) -> Result<Vec<Candidate>, String> {
@@ -183,7 +199,7 @@ pub(crate) async fn cover_search(
         year,
         tracks: Some(tracks),
     };
-    let provider = cover.provider.clone();
+    let provider = app.covers.provider();
     tauri::async_runtime::spawn_blocking(move || {
         let mut ranked = scoring::rank(&q, provider.search(&q)?);
         ranked.truncate(8);
@@ -197,11 +213,10 @@ pub(crate) async fn cover_search(
 #[tauri::command]
 pub(crate) async fn cover_preview(
     app: State<'_, App>,
-    cover: State<'_, CoverState>,
     candidate: Candidate,
 ) -> Result<tauri::ipc::Response, String> {
     ensure_enabled(&app)?;
-    let provider = cover.provider.clone();
+    let provider = app.covers.provider();
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         provider.image(&candidate, 250, Prefer::Release)
     })
@@ -214,13 +229,12 @@ pub(crate) async fn cover_preview(
 #[tauri::command]
 pub(crate) async fn cover_apply(
     app: State<'_, App>,
-    cover: State<'_, CoverState>,
     album_artist: String,
     album: String,
     candidate: Candidate,
 ) -> Result<(), String> {
     ensure_enabled(&app)?;
-    let provider = cover.provider.clone();
+    let provider = app.covers.provider();
     let data_dir = app.data_dir.clone();
     let c = candidate.clone();
     let bytes = tauri::async_runtime::spawn_blocking(move || {
@@ -355,12 +369,11 @@ pub struct JobStatus {
     pub total_rejected: i64,
 }
 
-#[tauri::command]
-pub(crate) fn cover_job_status(
-    app: State<App>,
-    cover: State<CoverState>,
-) -> Result<JobStatus, String> {
-    let progress = cover
+/// Progress of the cover job plus how many records each status has. Does not require online
+/// covers to be switched on (the caller can still show that they are off).
+pub(crate) fn job_status(app: &App) -> Result<JobStatus, String> {
+    let progress = app
+        .covers
         .progress
         .lock()
         .map_err(|_| "progress lock poisoned")?
@@ -375,6 +388,11 @@ pub(crate) fn cover_job_status(
     })
 }
 
+#[tauri::command]
+pub(crate) fn cover_job_status(app: State<App>) -> Result<JobStatus, String> {
+    job_status(&app)
+}
+
 /// Starts looking up covers for every album that has none, in the background (one request per
 /// second). Albums already looked up are skipped, so starting it again resumes. With
 /// "retry_none" it also searches again for albums where an earlier search found nothing.
@@ -383,10 +401,76 @@ pub(crate) fn cover_job_status(
 pub(crate) fn cover_job_start(
     handle: tauri::AppHandle,
     app: State<App>,
-    cover: State<CoverState>,
     retry_none: bool,
 ) -> Result<(), String> {
-    ensure_enabled(&app)?;
+    start_cover_job(&app, Some(handle), retry_none)
+}
+
+/// What one explicit album lookup did. "applied", "review" or "none" (see [job::Outcome]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FetchOutcome {
+    pub album_artist: String,
+    pub album: String,
+    pub has_local: bool,
+    pub outcome: &'static str,
+    pub confidence: Option<f64>,
+    pub release_id: Option<String>,
+    pub status: String,
+}
+
+/// Looks up one album now (the same search, scoring and cache as the background job).
+/// Online covers must already be on. Music files are never written.
+pub(crate) fn fetch_one_album(
+    app: &App,
+    album_artist: &str,
+    album: &str,
+) -> Result<FetchOutcome, String> {
+    ensure_enabled(app)?;
+    let db = app.db()?;
+    let (year, tracks) = db.album_year_and_tracks(album_artist, album)?;
+    if tracks == 0 {
+        return Err(format!(
+            "no album \"{album}\" by \"{album_artist}\" in the library"
+        ));
+    }
+    let sources = db.album_art_sources(album_artist, album)?;
+    let dirs: Vec<&str> = sources.iter().map(|s| s.path.as_str()).collect();
+    let has_local = sources.iter().any(|s| s.has_art) || art::has_folder_art(&dirs);
+    let q = AlbumQuery {
+        album_artist: album_artist.to_string(),
+        album: album.to_string(),
+        year,
+        tracks: Some(tracks),
+    };
+    let provider = app.covers.provider();
+    let outcome = job::process_album(&db, provider.as_ref(), &app.data_dir, &q)?;
+    let rec = db.online_art(album_artist, album)?;
+    let word = match outcome {
+        job::Outcome::Applied => "applied",
+        job::Outcome::Review => "review",
+        job::Outcome::NoMatch => "none",
+    };
+    Ok(FetchOutcome {
+        album_artist: album_artist.to_string(),
+        album: album.to_string(),
+        has_local,
+        outcome: word,
+        confidence: rec.as_ref().and_then(|r| r.confidence),
+        release_id: rec.and_then(|r| r.release_id),
+        status: word.to_string(),
+    })
+}
+
+/// Starts the background search for albums that have no cover. The same job the Albums view
+/// starts, so a second start (from the UI or the API) is refused while one is running.
+/// "on_done" is notified when the job ends; the API has no window handle and passes None.
+pub(crate) fn start_cover_job(
+    app: &App,
+    on_done: Option<tauri::AppHandle>,
+    retry_none: bool,
+) -> Result<(), String> {
+    ensure_enabled(app)?;
+    let cover = Arc::clone(&app.covers);
     if cover.running.swap(true, Ordering::SeqCst) {
         return Err("The cover search is already running.".into());
     }
@@ -400,12 +484,11 @@ pub(crate) fn cover_job_start(
     });
     let data_dir = app.data_dir.clone();
     let db_path = data_dir.join("library.db");
-    let provider = cover.provider.clone();
+    let provider = cover.provider();
+    let job = Arc::clone(&cover);
     let spawned = std::thread::Builder::new()
         .name("tunecraft-coverart".into())
         .spawn(move || {
-            use tauri::Manager;
-            let cover = handle.state::<CoverState>();
             let result = crate::db::Db::open(&db_path).and_then(|db| {
                 let todo = job::pending_albums(&db, retry_none, None)?;
                 Ok(job::run_job(
@@ -413,25 +496,32 @@ pub(crate) fn cover_job_start(
                     provider.as_ref(),
                     &data_dir,
                     &todo,
-                    &cover.cancel,
-                    &mut |p| set_progress(&cover, |slot| *slot = p.clone()),
+                    &job.cancel,
+                    &mut |p| set_progress(&job, |slot| *slot = p.clone()),
                 ))
             });
             if let Err(e) = result {
-                set_progress(&cover, |p| {
+                set_progress(&job, |p| {
                     p.running = false;
                     p.phase = "error".into();
                     p.message = Some(e);
                 });
             }
-            cover.running.store(false, Ordering::SeqCst);
-            let _ = handle.emit("coverart-done", ());
+            job.running.store(false, Ordering::SeqCst);
+            if let Some(handle) = on_done {
+                let _ = handle.emit("coverart-done", ());
+            }
         });
     if spawned.is_err() {
         cover.running.store(false, Ordering::SeqCst);
         return Err("could not start the cover search".into());
     }
     Ok(())
+}
+
+/// Stops the running cover search after the album it is working on. What was found is kept.
+pub(crate) fn cancel_cover_job(app: &App) {
+    app.covers.cancel.store(true, Ordering::SeqCst);
 }
 
 fn set_progress(cover: &CoverState, f: impl FnOnce(&mut JobProgress)) {
@@ -442,8 +532,8 @@ fn set_progress(cover: &CoverState, f: impl FnOnce(&mut JobProgress)) {
 
 /// Stops the running cover search after the album it is working on. What was found is kept.
 #[tauri::command]
-pub(crate) fn cover_job_cancel(cover: State<CoverState>) {
-    cover.cancel.store(true, Ordering::SeqCst);
+pub(crate) fn cover_job_cancel(app: State<App>) {
+    cancel_cover_job(&app);
 }
 
 /// The folder of cached online covers (for the settings page and tests).

@@ -53,7 +53,7 @@ export interface PlayerStatus {
   path: string | null;
   positionSecs: number;
   durationSecs: number | null;
-  /** Why a queued file was skipped, if one was (for example a WMA while FFmpeg is off). */
+  /** Why a queued file was skipped, if one was (FFmpeg is off, or the file is DRM-protected). */
   error?: string | null;
 }
 export interface ScanProgress {
@@ -181,3 +181,15 @@ export interface FfmpegProgress {
 }
 /** Playback errors that start with this mean the file needs the FFmpeg fallback decoder. */
 export const NEEDS_FFMPEG = "needs-ffmpeg";
+/** Playback errors that contain this mean the file is a DRM-protected WMA and cannot be played. */
+export const DRM_WMA = "drm-wma";
+
+/** One row of the moved-file log (a rename, move, or copy that kept its history). */
+export interface RelinkLogRow {
+  id: number;
+  at: number;
+  kind: string;
+  fromPath: string;
+  toPath: string;
+  hash: string;
+}
