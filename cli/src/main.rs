@@ -69,6 +69,16 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<QueueCmd>,
     },
+    /// List files the last scan skipped or only partly read
+    Problems {
+        /// Keep only one reason (for example "DRM-protected")
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long, default_value_t = 200)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+    },
     /// Search the library
     Search {
         query: Vec<String>,
@@ -514,6 +524,34 @@ fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
             ok(api, "DELETE", "/v1/queue", None)?,
             Box::new(|_, o| writeln!(o, "cleared")),
         ),
+        Cmd::Problems {
+            reason,
+            limit,
+            offset,
+        } => {
+            let mut path = format!("/v1/problems?limit={limit}&offset={offset}");
+            if let Some(r) = reason {
+                path.push_str(&format!("&reason={}", enc(r)));
+            }
+            (
+                ok(api, "GET", &path, None)?,
+                Box::new(|v, o| {
+                    writeln!(o, "{} problem file(s)", v["total"])?;
+                    for p in v["problems"].as_array().into_iter().flatten() {
+                        writeln!(
+                            o,
+                            "[{}] {}",
+                            p["reason"].as_str().unwrap_or("?"),
+                            p["path"].as_str().unwrap_or("?")
+                        )?;
+                        if let Some(d) = p["detail"].as_str().filter(|d| !d.is_empty()) {
+                            writeln!(o, "    {d}")?;
+                        }
+                    }
+                    Ok(())
+                }),
+            )
+        }
         Cmd::Search {
             query,
             limit,

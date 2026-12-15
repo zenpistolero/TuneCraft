@@ -115,6 +115,18 @@ pub fn definitions() -> Vec<Value> {
             obj(json!({}), &[]),
         ),
         tool(
+            "list_problems",
+            "Files the last scan skipped or only partly read. Each row has a path and a reason: unreadable or corrupt, unsupported format, wrong extension, DRM-protected, or tags salvaged or partial. Music files are never modified.",
+            obj(
+                json!({
+                    "reason": {"type": "string", "description": "Only rows whose reason contains this phrase"},
+                    "limit": {"type": "integer", "description": "Default 200, max 5000"},
+                    "offset": {"type": "integer"},
+                }),
+                &[],
+            ),
+        ),
+        tool(
             "search_tracks",
             "Search the library. Returns total and a page of tracks (id, title, artist, album, year, genre, stars, favorite, playCount...).",
             obj(
@@ -309,6 +321,18 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
         ),
         "queue_add" => ("POST", "/v1/queue".into(), body()),
         "queue_clear" => ("DELETE", "/v1/queue".into(), None),
+        "list_problems" => (
+            "GET",
+            format!(
+                "/v1/problems{}",
+                query(&[
+                    ("reason", s(args, "reason")),
+                    ("limit", num_s(args, "limit")),
+                    ("offset", num_s(args, "offset"))
+                ])
+            ),
+            None,
+        ),
         "search_tracks" => (
             "GET",
             format!(

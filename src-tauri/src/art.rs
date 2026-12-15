@@ -13,8 +13,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use lofty::config::ParseOptions;
 use lofty::picture::PictureType;
 use lofty::prelude::*;
+use lofty::probe::Probe;
 
 use crate::db::ArtSource;
 
@@ -168,11 +170,19 @@ pub fn find_folder_image(dir: &Path) -> Option<PathBuf> {
 
 /// The front cover (or else the first picture) embedded in a music file's tags.
 fn embedded_picture(path: &Path) -> Option<Vec<u8>> {
-    if crate::ffmpeg::prefers_ffmpeg(path) {
+    let kind = crate::magic::sniff(path);
+    if kind == Some(crate::magic::Container::Asf) {
         // WMA/ASF: lofty cannot read them; the project's ASF reader finds WM/Picture.
         return crate::asf::picture(path);
     }
-    let tagged = lofty::read_from_path(path).ok()?;
+    // Tags and pictures only. Scanning audio properties reads the whole file and dominated the
+    // album-art pass; the picture itself does not depend on duration or bitrate.
+    let opts = ParseOptions::new().read_properties(false);
+    let mut probe = Probe::open(path).ok()?.options(opts);
+    if let Some(ft) = kind.and_then(|k| k.lofty_type()) {
+        probe = probe.set_file_type(ft);
+    }
+    let tagged = probe.read().ok()?;
     let pictures: Vec<_> = tagged.tags().iter().flat_map(|t| t.pictures()).collect();
     let pic = pictures
         .iter()
