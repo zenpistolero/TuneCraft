@@ -5,7 +5,9 @@ A familiar iTunes-style app without the bloat.
 
 > **Status: pre-alpha.** You can scan a music folder into a searchable library (and it keeps watching the folder for
 > new, changed and removed files), browse it as a songs table or an album grid with cover art, and double-click to
-> play gapless through your chosen output device. You can rate tracks (half stars), mark favorites, fill four custom
+> play gapless through your chosen output device. A scan keeps a file whose tags are only partly readable, and lists
+> every skipped or problem file (corrupt, unsupported, wrong extension, DRM, partial tags) in the app and with
+> `tunecraft problems`. You can rate tracks (half stars), mark favorites, fill four custom
 > fields, pick columns and sort by several columns, build manual and smart playlists (export them as M3U8), and play
 > and skip counts are tracked. Ratings, counts and playlist entries follow a file when it is moved or renamed, even
 > across tag edits (matched by a hash of the audio data). Tag editing comes next. See [ROADMAP.md](ROADMAP.md).

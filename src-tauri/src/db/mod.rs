@@ -19,12 +19,14 @@ mod agent;
 mod albums;
 mod onlineart;
 mod playlists;
+mod problems;
 mod relink;
 mod source;
 
 pub use albums::{AlbumRow, ArtSource};
 pub use onlineart::{JobAlbum, OnlineArt};
 pub use playlists::{Op, PlaylistInfo, Rule, SmartRules, export_destination, to_m3u8};
+pub use problems::{ProblemSync, ScanProblem};
 pub use relink::{PendingHash, Relink, RelinkLogRow};
 pub use source::Source;
 
@@ -170,6 +172,23 @@ const MIGRATIONS: &[&str] = &[
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (album_artist, album)
     );",
+    "-- Album identity as a real column so cover lookups can use an index. VIRTUAL is computed
+    -- from the artist columns, so existing libraries pick it up with no rescan. The index matches
+    -- the album queries (case-insensitive artist key, then album).
+    ALTER TABLE tracks ADD COLUMN album_key TEXT
+        GENERATED ALWAYS AS (COALESCE(NULLIF(album_artist, ''), NULLIF(artist, ''), '')) VIRTUAL;
+    CREATE INDEX tracks_album_lookup ON tracks (album_key COLLATE NOCASE, album COLLATE NOCASE);
+    -- Files the scanner skipped or only partly read. One row per path.
+    CREATE TABLE scan_problems (
+        path TEXT PRIMARY KEY,
+        reason TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT ''
+    );
+    -- WMA/ASF already in the library is re-read once so DRM protection is recorded. Other files
+    -- are left alone (an unchanged rescan stays a rescan). Files that failed before were never
+    -- inserted, so the next scan reads them anyway.
+    UPDATE tracks SET mtime = 0
+        WHERE path LIKE '%.wma' OR path LIKE '%.asf';",
 ];
 
 /// One track as read from a file (what the scanner stores).
@@ -324,6 +343,25 @@ impl Db {
     /// transaction. User data is never touched, except that a track's first import creates its
     /// `user_data` row (first-seen time, rating seeded from the file's tags once).
     pub fn apply(&mut self, upserts: &[Track], remove: &[String]) -> Result<(), String> {
+        self.apply_inner(upserts, remove, None)
+    }
+
+    /// [`Db::apply`] plus a replacement of the scan's problem-file list, in the same transaction.
+    pub fn apply_with_problems(
+        &mut self,
+        upserts: &[Track],
+        remove: &[String],
+        problems: &ProblemSync,
+    ) -> Result<(), String> {
+        self.apply_inner(upserts, remove, Some(problems))
+    }
+
+    fn apply_inner(
+        &mut self,
+        upserts: &[Track],
+        remove: &[String],
+        problems: Option<&ProblemSync>,
+    ) -> Result<(), String> {
         let now = now_ms();
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         {
@@ -395,6 +433,9 @@ impl Db {
                 del.execute([p]).map_err(|e| e.to_string())?;
                 orphan.execute(params![p, now]).map_err(|e| e.to_string())?;
             }
+        }
+        if let Some(problems) = problems {
+            Self::sync_problems(&tx, problems)?;
         }
         tx.commit().map_err(|e| e.to_string())
     }

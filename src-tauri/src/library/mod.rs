@@ -1,5 +1,7 @@
 //! Library scanning: walks a music folder, reads tags and audio properties with lofty, and keeps
-//! the database in step with the files.
+//! the database in step with the files. A damaged tag does not drop the track: readable frames are
+//! kept, and the file name and folders fill any gap. Every skipped or problem file is stored with
+//! its path and a short reason.
 //!
 //! The scan is strictly read-only for music files: they are only opened for reading, and no tag
 //! is ever written. Rescans skip files whose modified time and size are unchanged and remove
@@ -10,13 +12,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, UNIX_EPOCH};
 
-use lofty::file::FileType;
-use lofty::prelude::*;
 use rayon::prelude::*;
 use serde::Serialize;
 use walkdir::WalkDir;
 
-use crate::db::{Db, Track};
+use crate::db::{Db, ProblemSync, ScanProblem};
+
+mod read;
 
 /// File extensions that are scanned (the list in docs/FORMATS.md).
 pub const EXTENSIONS: &[&str] = &[
@@ -46,6 +48,8 @@ pub struct ScanSummary {
     pub unchanged: usize,
     pub removed: usize,
     pub failed: usize,
+    /// Problem files recorded for this library (skipped, partial tags, wrong extension, DRM).
+    pub problems: usize,
     pub elapsed_ms: u64,
 }
 
@@ -53,6 +57,8 @@ struct Found {
     path: String,
     mtime: i64,
     size: i64,
+    /// `.au`, `.ape` and `.mp2`: counted and listed, never opened.
+    unsupported: bool,
 }
 
 /// Scans `root` and updates `db`. `on_progress` may be called from several threads.
@@ -70,7 +76,8 @@ pub fn scan(
     // 1. Find candidate files.
     let mut found = Vec::new();
     for entry in WalkDir::new(root).follow_links(false).into_iter().flatten() {
-        if !entry.file_type().is_file() || !has_music_extension(entry.path()) {
+        let unsupported = is_unsupported(entry.path());
+        if !entry.file_type().is_file() || (!has_music_extension(entry.path()) && !unsupported) {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };
@@ -83,6 +90,7 @@ pub fn scan(
             path: entry.path().to_string_lossy().into_owned(),
             mtime,
             size: meta.len() as i64,
+            unsupported,
         });
         if found.len() % 2000 == 0 {
             on_progress(Progress {
@@ -97,7 +105,7 @@ pub fn scan(
     let known = db.known_files()?;
     let todo: Vec<&Found> = found
         .iter()
-        .filter(|f| known.get(&f.path) != Some(&(f.mtime, f.size)))
+        .filter(|f| !f.unsupported && known.get(&f.path) != Some(&(f.mtime, f.size)))
         .collect();
     let seen: HashSet<&str> = found.iter().map(|f| f.path.as_str()).collect();
     let removed: Vec<String> = known
@@ -114,10 +122,15 @@ pub fn scan(
         done: 0,
         total,
     });
-    let results: Vec<Option<Track>> = todo
+    let results: Vec<read::Outcome> = todo
         .par_iter()
         .map(|f| {
-            let track = read_track(f);
+            let ext = Path::new(&f.path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let outcome = read::read_file(&f.path, f.mtime, f.size, &ext);
             let n = done.fetch_add(1, Ordering::Relaxed) + 1;
             if n.is_multiple_of(100) || n == total {
                 on_progress(Progress {
@@ -126,187 +139,95 @@ pub fn scan(
                     total,
                 });
             }
-            track
+            outcome
         })
         .collect();
 
-    let failed = results.iter().filter(|t| t.is_none()).count();
-    let tracks: Vec<Track> = results.into_iter().flatten().collect();
+    let mut tracks = Vec::new();
+    let mut problems = Vec::new();
+    let mut replace = Vec::new();
+    let mut failed = 0usize;
+    for (f, outcome) in todo.iter().zip(results) {
+        replace.push(f.path.clone());
+        if let Some(track) = outcome.track {
+            tracks.push(track);
+        } else {
+            failed += 1;
+        }
+        if let Some((reason, detail)) = outcome.problem {
+            problems.push(ScanProblem {
+                path: f.path.clone(),
+                reason,
+                detail,
+            });
+        }
+    }
+    for f in found.iter().filter(|f| f.unsupported) {
+        // Listed on every scan: these extensions are never stored as tracks, so there is no
+        // modified-time to skip them by.
+        failed += 1;
+        replace.push(f.path.clone());
+        let ext = Path::new(&f.path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        problems.push(ScanProblem {
+            path: f.path.clone(),
+            reason: read::UNSUPPORTED.into(),
+            detail: format!(".{ext} is not a supported format"),
+        });
+    }
     let added = tracks
         .iter()
         .filter(|t| !known.contains_key(&t.path))
         .count();
     let updated = tracks.len() - added;
+    let audio_files = found.iter().filter(|f| !f.unsupported).count();
 
-    // 4. Save.
-    db.apply(&tracks, &removed)?;
+    // 4. Save the tracks and the problem list together.
+    db.apply_with_problems(
+        &tracks,
+        &removed,
+        &ProblemSync {
+            root: root.to_path_buf(),
+            seen: found.iter().map(|f| f.path.clone()).collect(),
+            replace,
+            problems,
+        },
+    )?;
+    let problems = db.scan_problem_count("")? as usize;
     Ok(ScanSummary {
         files_found: found.len(),
         added,
         updated,
-        unchanged: found.len() - total,
+        unchanged: audio_files - total,
         removed: removed.len(),
         failed,
+        problems,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
 }
 
-fn has_music_extension(path: &Path) -> bool {
+fn extension(path: &Path) -> Option<String> {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .map(|e| e.to_ascii_lowercase())
 }
 
-/// Reads one file. `None` means it could not be read (damaged or not really audio).
-fn read_track(f: &Found) -> Option<Track> {
-    let path = Path::new(&f.path);
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    let mut track = Track {
-        path: f.path.clone(),
-        mtime: f.mtime,
-        size: f.size,
-        title: stem,
-        codec: Some(ext.to_uppercase()),
-        ..Track::default()
-    };
-    if NAME_ONLY.contains(&ext.as_str()) {
-        // No tag reader for these containers; ffprobe fills them in when FFmpeg is enabled.
-        return Some(
-            crate::ffmpeg::active()
-                .and_then(|exe| read_probed(&exe, path, track.clone()))
-                .unwrap_or(track),
-        );
-    }
-
-    // lofty has no ASF support: WMA files are read with the project's own ASF header reader.
-    if matches!(ext.as_str(), "wma" | "asf") {
-        // If the header cannot be parsed, ffprobe (when FFmpeg is enabled) may still know the file.
-        return read_asf(path, track.clone())
-            .or_else(|| crate::ffmpeg::active().and_then(|exe| read_probed(&exe, path, track)));
-    }
-
-    // read_from_path opens the file read-only.
-    let tagged = lofty::read_from_path(path).ok()?;
-    if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
-        let text = |s: Option<std::borrow::Cow<'_, str>>| {
-            s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
-        };
-        let key = |k: ItemKey| {
-            tag.get_string(k)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(String::from)
-        };
-        track.composer = key(ItemKey::Composer);
-        track.comment = text(tag.comment());
-        track.grouping =
-            key(ItemKey::ContentGroup).or_else(|| key(ItemKey::AppleId3v2ContentGroup));
-        track.bpm = key(ItemKey::IntegerBpm)
-            .and_then(|v| v.parse::<i64>().ok())
-            .or_else(|| {
-                key(ItemKey::Bpm)
-                    .and_then(|v| v.parse::<f64>().ok())
-                    .map(|v| v.round() as i64)
-            });
-        // Whole-star rating from ID3 POPM, Vorbis RATING, MP4 rate and so on (lofty maps them).
-        track.seed_rating = tag
-            .ratings()
-            .next()
-            .map(|p| i64::from(u8::from(p.rating)) * 20);
-        track.title = text(tag.title()).or(track.title);
-        track.artist = text(tag.artist());
-        track.album = text(tag.album());
-        track.genre = text(tag.genre());
-        track.album_artist = tag
-            .get_string(ItemKey::AlbumArtist)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(String::from);
-        track.track_no = tag.track().map(i64::from);
-        track.disc_no = tag.disk().map(i64::from);
-        track.year = tag.date().map(|d| i64::from(d.year));
-        track.has_art = tag.picture_count() > 0;
-    }
-    let props = tagged.properties();
-    track.duration_ms = Some(props.duration().as_millis() as i64);
-    track.sample_rate = props.sample_rate().map(i64::from);
-    track.bit_depth = props.bit_depth().map(i64::from);
-    track.channels = props.channels().map(i64::from);
-    track.bitrate = props
-        .audio_bitrate()
-        .or_else(|| props.overall_bitrate())
-        .map(i64::from);
-    track.codec = Some(codec_name(tagged.file_type(), &ext));
-    Some(track)
+fn has_music_extension(path: &Path) -> bool {
+    extension(path).is_some_and(|e| EXTENSIONS.contains(&e.as_str()))
 }
 
-/// Fills a track from an ASF file's header. None when the header is damaged.
-fn read_asf(path: &Path, mut track: Track) -> Option<Track> {
-    let i = crate::asf::read(path).ok()?;
-    track.title = i.title.or(track.title);
-    track.artist = i.artist;
-    track.album = i.album;
-    track.album_artist = i.album_artist;
-    track.genre = i.genre;
-    track.composer = i.composer;
-    track.comment = i.comment;
-    track.grouping = i.grouping;
-    track.year = i.year;
-    track.track_no = i.track_no;
-    track.disc_no = i.disc_no;
-    track.bpm = i.bpm;
-    track.seed_rating = i.rating;
-    track.duration_ms = i.duration_ms;
-    track.sample_rate = i.sample_rate;
-    track.channels = i.channels;
-    track.bit_depth = i.bit_depth;
-    track.bitrate = i.bitrate;
-    track.has_art = i.has_art;
-    track.codec = i.codec.or(track.codec);
-    Some(track)
-}
-
-/// Fills a track from ffprobe's answer. None when ffprobe is not available or finds no audio.
-fn read_probed(exe: &Path, path: &Path, mut track: Track) -> Option<Track> {
-    let p = crate::ffmpeg::probe_tags(exe, path)?;
-    track.title = p.title.or(track.title);
-    track.artist = p.artist;
-    track.album = p.album;
-    track.album_artist = p.album_artist;
-    track.genre = p.genre;
-    track.composer = p.composer;
-    track.comment = p.comment;
-    track.year = p.year;
-    track.track_no = p.track_no;
-    track.disc_no = p.disc_no;
-    track.duration_ms = p.duration_ms;
-    track.sample_rate = p.sample_rate;
-    track.channels = p.channels;
-    track.bit_depth = p.bit_depth;
-    track.bitrate = p.bitrate;
-    track.codec = p.codec.or(track.codec);
-    Some(track)
-}
-
-fn codec_name(ft: FileType, ext: &str) -> String {
-    match ft {
-        FileType::Mpeg => "MP3".into(),
-        FileType::Mp4 => "M4A".into(),
-        FileType::Flac => "FLAC".into(),
-        FileType::Vorbis => "Vorbis".into(),
-        FileType::Opus => "Opus".into(),
-        FileType::Wav => "WAV".into(),
-        FileType::Aiff => "AIFF".into(),
-        FileType::Aac => "AAC".into(),
-        _ => ext.to_uppercase(),
-    }
+fn is_unsupported(path: &Path) -> bool {
+    extension(path).is_some_and(|e| read::UNSUPPORTED_EXTENSIONS.contains(&e.as_str()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use lofty::config::WriteOptions;
+    use lofty::prelude::*;
     use lofty::tag::items::popularimeter::{Popularimeter, StarRating};
     use lofty::tag::{Tag, TagType};
     use std::path::PathBuf;
@@ -485,6 +406,279 @@ mod tests {
             (Some("WMA Lossless"), Some(44100), Some(2), Some(10_000))
         );
         assert_eq!(db.count("wma song").unwrap(), 1);
+        let problems = db.scan_problems("", 0, 20).unwrap();
+        assert_eq!(problems.len(), 1, "the broken wma is listed");
+        assert_eq!(problems[0].reason, read::CORRUPT);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// An ID3 frame: 4-byte id, size, flags, data. v2.4 sizes are synchsafe.
+    fn id3_frame(version: u8, id: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(id);
+        let n = data.len() as u32;
+        if version == 4 {
+            frame.extend_from_slice(&[
+                ((n >> 21) & 0x7F) as u8,
+                ((n >> 14) & 0x7F) as u8,
+                ((n >> 7) & 0x7F) as u8,
+                (n & 0x7F) as u8,
+            ]);
+        } else {
+            frame.extend_from_slice(&n.to_be_bytes());
+        }
+        frame.extend_from_slice(&[0, 0]);
+        frame.extend_from_slice(data);
+        frame
+    }
+
+    fn text_frame(version: u8, id: &[u8; 4], text: &str) -> Vec<u8> {
+        let mut data = vec![0u8]; // ISO-8859-1
+        data.extend_from_slice(text.as_bytes());
+        id3_frame(version, id, &data)
+    }
+
+    /// Replaces the ID3 chunk lofty wrote with `frames`, and fixes the WAV sizes around it.
+    fn replace_id3(path: &Path, frames: &[Vec<u8>]) {
+        let bytes = std::fs::read(path).unwrap();
+        let mut at = 12usize;
+        let mut found = None;
+        while at + 8 <= bytes.len() {
+            let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+            let id = &bytes[at..at + 4];
+            if id == b"id3 " || id == b"ID3 " {
+                found = Some((at, size));
+                break;
+            }
+            at += 8 + size + (size % 2);
+        }
+        let (at, old_size) = found.expect("wav has an id3 chunk");
+        let data = &bytes[at + 8..at + 8 + old_size];
+        assert!(data.starts_with(b"ID3"), "chunk should hold an ID3 tag");
+        let version = data[3];
+        let body: usize = frames.iter().map(|f| f.len()).sum();
+        let mut tag = Vec::new();
+        tag.extend_from_slice(b"ID3");
+        tag.push(version);
+        tag.push(0);
+        tag.push(0);
+        let n = body as u32;
+        tag.extend_from_slice(&[
+            ((n >> 21) & 0x7F) as u8,
+            ((n >> 14) & 0x7F) as u8,
+            ((n >> 7) & 0x7F) as u8,
+            (n & 0x7F) as u8,
+        ]);
+        for frame in frames {
+            tag.extend_from_slice(frame);
+        }
+        let old_pad = old_size % 2;
+        let after = at + 8 + old_size + old_pad;
+        let new_pad = tag.len() % 2;
+        let mut out = Vec::new();
+        out.extend_from_slice(&bytes[..at]);
+        out.extend_from_slice(&bytes[at..at + 4]);
+        out.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+        out.extend_from_slice(&tag);
+        if new_pad == 1 {
+            out.push(0);
+        }
+        out.extend_from_slice(&bytes[after..]);
+        let riff = (out.len() - 8) as u32;
+        out[4..8].copy_from_slice(&riff.to_le_bytes());
+        std::fs::write(path, out).unwrap();
+    }
+
+    fn bad_frames(version: u8) -> Vec<Vec<u8>> {
+        let year_id = if version == 4 { b"TDRC" } else { b"TYER" };
+        vec![
+            // POPM shorter than the rating counter lofty expects.
+            id3_frame(version, b"POPM", &[0x00]),
+            // COMM needs an encoding byte, a 3-byte language and a separator.
+            id3_frame(version, b"COMM", &[0x00, 0x00]),
+            // UTF-16 text with a lone surrogate.
+            id3_frame(version, b"TPE2", &[0x01, 0xFF, 0xFE, 0x00, 0xD8]),
+            // A date that is not a date.
+            id3_frame(version, year_id, &[0x00, b'X']),
+        ]
+    }
+
+    #[test]
+    fn one_bad_frame_keeps_the_track_and_the_tags_it_can_read() {
+        let dir = std::env::temp_dir().join(format!("tunecraft-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let album_dir = dir.join("Kept Artist").join("Kept Album");
+        std::fs::create_dir_all(&album_dir).unwrap();
+        let path = make_track(&album_dir, "kept-title.wav", "Temp", "Temp", "Temp");
+        let version = {
+            let bytes = std::fs::read(&path).unwrap();
+            let at = bytes.windows(3).position(|w| w == b"ID3").unwrap();
+            bytes[at + 3]
+        };
+        let mut frames = vec![
+            text_frame(version, b"TIT2", "Kept Title"),
+            text_frame(version, b"TPE1", "Kept Artist"),
+            text_frame(version, b"TALB", "Kept Album"),
+            text_frame(version, b"TCON", "Jazz"),
+        ];
+        frames.extend(bad_frames(version));
+        replace_id3(&path, &frames);
+
+        let mut db = Db::open_memory().unwrap();
+        let summary = scan(&mut db, &dir, &|_| {}).unwrap();
+        assert_eq!(summary.added, 1, "a bad frame must not drop the track");
+        assert_eq!(summary.failed, 0);
+        let row = &db.page("", &[], 0, 5).unwrap()[0];
+        assert_eq!(row.title.as_deref(), Some("Kept Title"));
+        assert_eq!(row.artist.as_deref(), Some("Kept Artist"));
+        assert_eq!(row.album.as_deref(), Some("Kept Album"));
+        assert_eq!(row.genre.as_deref(), Some("Jazz"));
+        assert!(
+            row.duration_ms.unwrap() >= 90,
+            "duration still comes from the audio"
+        );
+        assert_eq!(row.sample_rate, Some(44100));
+        assert_eq!(row.rating, None, "the broken rating frame is skipped");
+        let problems = db.scan_problems("", 0, 10).unwrap();
+        assert_eq!(problems.len(), 1);
+        assert!(
+            problems[0].reason.contains(read::PARTIAL),
+            "{}",
+            problems[0].reason
+        );
+        assert_eq!(summary.problems, 1);
+
+        // Unchanged rescan keeps the note and does not re-count the file as new.
+        let again = scan(&mut db, &dir, &|_| {}).unwrap();
+        assert_eq!((again.added, again.updated, again.unchanged), (0, 0, 1));
+        assert_eq!(db.scan_problem_count("").unwrap(), 1);
+
+        // A clean rewrite clears the problem.
+        make_track(
+            &album_dir,
+            "kept-title.wav",
+            "Kept Title",
+            "Kept Artist",
+            "Kept Album",
+        );
+        let fixed = scan(&mut db, &dir, &|_| {}).unwrap();
+        assert_eq!(fixed.updated, 1);
+        assert_eq!(
+            db.scan_problem_count("").unwrap(),
+            0,
+            "fixed tags are not a problem"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn tags_that_cannot_be_read_fall_back_to_the_file_name_and_folder() {
+        let dir = std::env::temp_dir().join(format!("tunecraft-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let album_dir = dir.join("Folder Artist").join("Folder Album");
+        std::fs::create_dir_all(&album_dir).unwrap();
+        let path = make_track(&album_dir, "Folder Title.wav", "Temp", "Temp", "Temp");
+        let version = {
+            let bytes = std::fs::read(&path).unwrap();
+            let at = bytes.windows(3).position(|w| w == b"ID3").unwrap();
+            bytes[at + 3]
+        };
+        replace_id3(&path, &bad_frames(version));
+
+        let mut db = Db::open_memory().unwrap();
+        let summary = scan(&mut db, &dir, &|_| {}).unwrap();
+        assert_eq!((summary.added, summary.failed), (1, 0));
+        let row = &db.page("", &[], 0, 5).unwrap()[0];
+        assert_eq!(row.title.as_deref(), Some("Folder Title"));
+        assert_eq!(row.artist.as_deref(), Some("Folder Artist"));
+        assert_eq!(row.album.as_deref(), Some("Folder Album"));
+        assert!(row.duration_ms.unwrap() >= 90);
+        let problems = db.scan_problems("", 0, 10).unwrap();
+        assert!(problems[0].reason.contains(read::PARTIAL));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn the_real_container_is_read_and_damage_or_unsupported_files_are_listed() {
+        let dir = std::env::temp_dir().join(format!("tunecraft-magic-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A WAV named .wma. The ASF reader rejects it; the scan should still index it.
+        write_wav(&dir.join("actually-wav.wma"));
+        // Truncated M4A: an ftyp atom and no moov.
+        let mut m4a = Vec::new();
+        m4a.extend_from_slice(&20u32.to_be_bytes());
+        m4a.extend_from_slice(b"ftyp");
+        m4a.extend_from_slice(b"M4A ");
+        m4a.extend_from_slice(&0u32.to_be_bytes());
+        m4a.extend_from_slice(b"M4A ");
+        std::fs::write(dir.join("cut-off.m4a"), m4a).unwrap();
+        std::fs::write(dir.join("clip.au"), b".snd\0\0\0\x18").unwrap();
+        std::fs::write(dir.join("song.ape"), b"MAC \0\0\0\0").unwrap();
+        // An MPEG frame header with an .mp2 name must stay unsupported.
+        std::fs::write(dir.join("layer2.mp2"), [0xFF, 0xFD, 0x90, 0x00]).unwrap();
+
+        use crate::asf::testing::*;
+        let drm = Builder {
+            title: "Locked",
+            content_encryption: true,
+            ..Builder::default()
+        };
+        std::fs::write(dir.join("locked.wma"), drm.build()).unwrap();
+
+        let mut db = Db::open_memory().unwrap();
+        let summary = scan(&mut db, &dir, &|_| {}).unwrap();
+        let titles: Vec<_> = db
+            .page("", &[], 0, 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                (
+                    r.title.clone().unwrap_or_default(),
+                    r.codec.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert!(
+            titles
+                .iter()
+                .any(|(t, c)| t == "actually-wav" && c == "WAV"),
+            "misnamed wav should be indexed, got {titles:?}"
+        );
+        assert!(
+            titles.iter().any(|(t, _)| t == "Locked"),
+            "DRM wma stays in the library, got {titles:?}"
+        );
+        assert!(
+            !titles.iter().any(|(t, _)| t.contains("cut-off")
+                || t.contains("clip")
+                || t.contains("layer2")
+                || t.contains("song")),
+            "damaged and unsupported files are not tracks: {titles:?}"
+        );
+        assert!(summary.failed >= 4, "skipped files count, got {summary:?}");
+
+        let problems = db.scan_problems("", 0, 20).unwrap();
+        let reason = |name: &str| {
+            problems
+                .iter()
+                .find(|p| p.path.ends_with(name))
+                .map(|p| p.reason.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        assert!(
+            reason("actually-wav.wma").contains(read::WRONG_EXT),
+            "{}",
+            reason("actually-wav.wma")
+        );
+        assert!(reason("cut-off.m4a").contains(read::CORRUPT));
+        assert!(reason("clip.au").contains(read::UNSUPPORTED));
+        assert!(reason("song.ape").contains(read::UNSUPPORTED));
+        assert!(reason("layer2.mp2").contains(read::UNSUPPORTED));
+        assert!(reason("locked.wma").contains(read::DRM));
+        let text = db.scan_problems_text().unwrap();
+        assert!(text.contains("actually-wav.wma") && text.contains(read::WRONG_EXT));
         std::fs::remove_dir_all(dir).ok();
     }
 }

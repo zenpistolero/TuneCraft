@@ -6,6 +6,7 @@
 //! writes thumbnails to the cache folder (keep it outside the music folder), and then repeats the
 //! pass to show the warm-cache time.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -22,6 +23,7 @@ fn main() {
     let db = Db::open(Path::new(db_path)).expect("open database");
     let cache = Path::new(cache);
 
+    let listed = Instant::now();
     let mut albums = Vec::new();
     while let page = db
         .albums("", "artist", albums.len() as i64, 500)
@@ -31,13 +33,29 @@ fn main() {
         albums.extend(page);
     }
     assert_eq!(albums.len() as i64, db.album_count("").expect("count"));
+    println!(
+        "album list: {:.1} s ({} albums)",
+        listed.elapsed().as_secs_f64(),
+        albums.len()
+    );
+
+    // One query for every album's tracks. Per-album lookups used to scan the whole library
+    // each time (no index on the album key); that was the slow part of this pass.
+    let looked = Instant::now();
+    let grouped = db.all_album_art_sources().expect("sources");
+    let mut by_key: HashMap<(String, String), Vec<_>> = HashMap::with_capacity(grouped.len());
+    for (artist, album, sources) in grouped {
+        by_key.insert((artist.to_lowercase(), album.to_lowercase()), sources);
+    }
     let sources: Vec<_> = albums
         .iter()
         .map(|a| {
-            db.album_art_sources(&a.album_artist, &a.album)
-                .expect("sources")
+            by_key
+                .remove(&(a.album_artist.to_lowercase(), a.album.to_lowercase()))
+                .unwrap_or_default()
         })
         .collect();
+    println!("album lookups: {:.1} s", looked.elapsed().as_secs_f64());
 
     let pass = |label: &str| {
         let t = Instant::now();

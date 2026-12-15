@@ -9,6 +9,7 @@ import { SmartEditor } from "./SmartEditor";
 import { TrackTable } from "./TrackTable";
 import { FfmpegPrompt } from "./FfmpegPrompt";
 import { SettingsDialog } from "./SettingsDialog";
+import { Problems } from "./Problems";
 import { Toolbar, type LibraryView } from "./Toolbar";
 import type {
   AlbumRow,
@@ -61,6 +62,8 @@ function App() {
   const viewKey = useRef("");
   const lastPlaylist = useRef<number | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showProblems, setShowProblems] = useState(false);
+  const [problemCount, setProblemCount] = useState(0);
   // A play request that needs FFmpeg while it is off: the dialog offers to enable it, then replays it.
   const [ffmpegPrompt, setFfmpegPrompt] = useState<{ file: string | null; retry: [string, Record<string, unknown> | undefined] | null } | null>(null);
   const lastPrompted = useRef("");
@@ -88,6 +91,7 @@ function App() {
   useEffect(() => {
     invoke<Settings>("get_settings").then(setSettings).catch(fail);
     invoke<AudioDevice[]>("audio_devices").then(setDevices).catch(fail);
+    invoke<number>("scan_problem_count").then(setProblemCount).catch(() => {});
     refreshPlaylists();
     const poll = () =>
       invoke<PlayerStatus>("status")
@@ -127,8 +131,10 @@ function App() {
         setProgress(null);
         setMessage(
           s.filesFound + " files: " + s.added + " added, " + s.updated + " updated, " +
-            s.removed + " removed, " + s.failed + " unreadable (" + (s.elapsedMs / 1000).toFixed(1) + " s)",
+            s.removed + " removed, " + s.failed + " skipped, " + s.problems +
+            " problem files (" + (s.elapsedMs / 1000).toFixed(1) + " s)",
         );
+        setProblemCount(s.problems);
         setReloadTick((t) => t + 1);
         refreshPlaylists();
       }),
@@ -354,6 +360,11 @@ function App() {
             </>
           )}
           {!progress && message}
+          {!progress && problemCount > 0 && (
+            <button type="button" onClick={() => setShowProblems(true)}>
+              Show problem files
+            </button>
+          )}
           {info.hashing && (
             <span style={{ opacity: 0.7 }}>
               {" "}Matching files for move tracking… {info.hashing.done} / {info.hashing.total}
@@ -379,6 +390,11 @@ function App() {
             <button type="button" onClick={scan} disabled={!settings.libraryFolder || progress !== null}>
               Scan
             </button>
+            {problemCount > 0 && (
+              <button type="button" onClick={() => setShowProblems(true)}>
+                Problems <span className="n">{problemCount}</span>
+              </button>
+            )}
             <button type="button" onClick={() => setShowAgent(true)} title="Let scripts and AI agents control TuneCraft">
               Agent control
             </button>
@@ -512,6 +528,7 @@ function App() {
         />
       )}
 
+      {showProblems && <Problems onClose={() => setShowProblems(false)} />}
       {showSettings && (
         <SettingsDialog
           onClose={() => {

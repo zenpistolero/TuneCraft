@@ -45,6 +45,7 @@ tunecraft shuffle on | off
 tunecraft repeat off | all | one
 tunecraft queue | queue add jazz --limit 5 | queue clear
 tunecraft search miles davis --sort genre,-year --limit 10 [--albums]
+tunecraft problems [--reason "DRM-protected"] [--limit 200]
 tunecraft info current                    all fields of the playing track (or a track id)
 tunecraft rate current 4.5                0 to 5 in half steps; "none" clears
 tunecraft fav current [--off]

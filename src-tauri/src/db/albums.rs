@@ -7,7 +7,9 @@ use serde::Serialize;
 use super::{Db, from_clause};
 
 /// SQL for the artist half of an album's identity.
-pub(super) const ALBUM_KEY: &str = "COALESCE(NULLIF(t.album_artist, ''), NULLIF(t.artist, ''), '')";
+/// Album identity: album artist, else artist, else empty. A generated column (see the migration
+/// that adds `album_key`) so lookups can use `tracks_album_lookup` instead of an expression.
+pub(super) const ALBUM_KEY: &str = "t.album_key";
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -128,6 +130,45 @@ impl Db {
             })
             .map_err(es)?;
         rows.collect::<Result<_, _>>().map_err(es)
+    }
+
+    /// Every album's tracks in play order, from one query. The groups match
+    /// [`Db::album_art_sources`] (same rows, same order) so a full art pass does not look each
+    /// album up on its own.
+    pub fn all_album_art_sources(&self) -> Result<Vec<(String, String, Vec<ArtSource>)>, String> {
+        let sql = format!(
+            "SELECT {ALBUM_KEY}, t.album, t.path, t.mtime, t.size, t.has_art FROM tracks t
+             WHERE t.album IS NOT NULL AND t.album <> ''
+             ORDER BY {ALBUM_KEY} COLLATE NOCASE, t.album COLLATE NOCASE,
+                      COALESCE(t.disc_no, 1), COALESCE(t.track_no, 9999), t.path COLLATE NOCASE"
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(es)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    ArtSource {
+                        path: r.get(2)?,
+                        mtime: r.get(3)?,
+                        size: r.get(4)?,
+                        has_art: r.get::<_, i64>(5)? != 0,
+                    },
+                ))
+            })
+            .map_err(es)?;
+        let mut out: Vec<(String, String, Vec<ArtSource>)> = Vec::new();
+        for row in rows {
+            let (artist, album, source) = row.map_err(es)?;
+            if out.last().is_some_and(|(a, b, _)| {
+                a.eq_ignore_ascii_case(&artist) && b.eq_ignore_ascii_case(&album)
+            }) {
+                out.last_mut().unwrap().2.push(source);
+            } else {
+                out.push((artist, album, vec![source]));
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -275,5 +316,73 @@ mod tests {
         };
         assert_eq!(db.source_count(&lib).unwrap(), 7);
         assert_eq!(db.source_page(&lib, 0, 1).unwrap()[0].position, None);
+
+        // One grouped query matches the per-album lookup.
+        let bulk = db.all_album_art_sources().unwrap();
+        assert_eq!(bulk.len(), 3);
+        let solo = bulk
+            .iter()
+            .find(|(a, _, _)| a.eq_ignore_ascii_case("solo"))
+            .unwrap();
+        assert_eq!(solo.2.len(), art.len());
+        assert_eq!(solo.2[0].path, art[0].path);
+    }
+
+    #[test]
+    fn album_lookups_use_the_index() {
+        let db = Db::open_memory().unwrap();
+        let sql = format!(
+            "EXPLAIN QUERY PLAN
+             SELECT t.path FROM tracks t
+             WHERE {ALBUM_KEY} = ?1 COLLATE NOCASE AND t.album = ?2 COLLATE NOCASE"
+        );
+        let mut stmt = db.conn.prepare(&sql).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(["Solo", "One"], |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let plan = plan.join("\n");
+        assert!(
+            plan.contains("tracks_album_lookup"),
+            "album lookup should use the index, plan was: {plan}"
+        );
+    }
+
+    #[test]
+    fn many_album_lookups_stay_quick() {
+        let mut db = Db::open_memory().unwrap();
+        let albums = 300;
+        let per = 6;
+        let mut tracks = Vec::with_capacity(albums * per);
+        for album in 0..albums {
+            for track in 0..per {
+                tracks.push(Track {
+                    path: format!("/music/{album}/{track}.mp3"),
+                    mtime: 1,
+                    size: 1,
+                    artist: Some(format!("Artist {album}")),
+                    album: Some(format!("Album {album}")),
+                    track_no: Some(track as i64),
+                    has_art: track == 0,
+                    ..Track::default()
+                });
+            }
+        }
+        db.apply(&tracks, &[]).unwrap();
+        let started = std::time::Instant::now();
+        for album in 0..albums {
+            let rows = db
+                .album_art_sources(&format!("Artist {album}"), &format!("Album {album}"))
+                .unwrap();
+            assert_eq!(rows.len(), per);
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed.as_millis() < 2_000,
+            "{albums} album lookups took {elapsed:?}; an unindexed scan of the whole table each time is much slower"
+        );
+        let bulk = db.all_album_art_sources().unwrap();
+        assert_eq!(bulk.len(), albums);
     }
 }

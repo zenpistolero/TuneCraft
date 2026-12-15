@@ -62,9 +62,19 @@ pub enum Route {
 
 /// Formats symphonia cannot decode at all, so they never try it.
 pub fn prefers_ffmpeg(path: &Path) -> bool {
-    path.extension()
+    let wma = path
+        .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "wma" | "asf"))
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "wma" | "asf"));
+    if !wma {
+        return false;
+    }
+    // A misnamed file (a WAV or MP3 with a .wma extension) is not ASF. Symphonia can play it.
+    // Unreadable headers keep the old route.
+    !matches!(
+        crate::magic::sniff(path),
+        Some(kind) if kind != crate::magic::Container::Asf
+    )
 }
 
 /// The first choice for a file.

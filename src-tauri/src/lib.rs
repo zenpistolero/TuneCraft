@@ -26,6 +26,7 @@ pub mod db;
 pub mod ffmpeg;
 pub mod hash;
 pub mod library;
+pub(crate) mod magic;
 pub mod settings;
 pub mod stats;
 pub mod tags;
@@ -612,6 +613,46 @@ fn restart_watcher(handle: &tauri::AppHandle) {
     }
 }
 
+/// Problem files from the last scans (skipped, partial tags, wrong extension, DRM).
+#[tauri::command]
+fn scan_problems(
+    app: State<App>,
+    offset: Option<i64>,
+    limit: Option<i64>,
+) -> Result<Vec<crate::db::ScanProblem>, String> {
+    let offset = offset.unwrap_or(0).max(0);
+    let limit = limit.unwrap_or(5000).clamp(1, 5000);
+    app.db()?.scan_problems("", offset, limit)
+}
+
+/// How many problem files are stored.
+#[tauri::command]
+fn scan_problem_count(app: State<App>) -> Result<i64, String> {
+    app.db()?.scan_problem_count("")
+}
+
+/// Writes the problem list to a text file the user chose. Refuses a music-file extension so a
+/// library file cannot be overwritten.
+#[tauri::command]
+fn export_scan_problems(app: State<App>, path: String) -> Result<i64, String> {
+    let dest = Path::new(&path);
+    let blocked = dest.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        let e = e.to_ascii_lowercase();
+        library::EXTENSIONS.contains(&e.as_str()) || matches!(e.as_str(), "au" | "ape" | "mp2")
+    });
+    if blocked {
+        return Err("refusing to overwrite a music file".into());
+    }
+    let db = app.db()?;
+    let text = db.scan_problems_text()?;
+    let count = db.scan_problem_count("")?;
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(dest, text).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
 /// Scans a music folder on a background thread and then keeps watching it. Progress arrives as
 /// "scan-progress" events, then "scan-done" (with a summary) or "scan-error".
 #[tauri::command]
@@ -1039,6 +1080,9 @@ pub fn run() {
             relink_log,
             set_audio_device,
             start_scan,
+            scan_problems,
+            scan_problem_count,
+            export_scan_problems,
             source_count,
             source_page,
             source_play,

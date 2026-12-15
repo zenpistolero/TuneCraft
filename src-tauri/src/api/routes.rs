@@ -97,6 +97,7 @@ fn route(app: &App, req: &Req) -> R {
         }
         ("GET", ["search"]) => search(app, q),
         ("GET", ["albums"]) => albums(app, q),
+        ("GET", ["problems"]) => problems(app, q),
         ("GET", ["tracks", t]) => serde_json::to_value(track_ref(app, &app.db()?, t)?).map_err(ser),
         ("POST", ["tracks", t, "rating"]) => set_rating(app, t, b),
         ("POST", ["tracks", t, "favorite"]) => set_favorite(app, t, b),
@@ -484,6 +485,26 @@ fn search(app: &App, q: &HashMap<String, String>) -> R {
         "total": db.source_count(&source)?,
         "offset": offset,
         "tracks": db.source_page(&source, offset, limit)?,
+    }))
+}
+
+fn problems(app: &App, q: &HashMap<String, String>) -> R {
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(200i64)
+        .clamp(1, 5000);
+    let offset = q
+        .get("offset")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0i64)
+        .max(0);
+    let reason = q.get("reason").cloned().unwrap_or_default();
+    let db = app.db()?;
+    Ok(json!({
+        "total": db.scan_problem_count(&reason)?,
+        "offset": offset,
+        "problems": db.scan_problems(&reason, offset, limit)?,
     }))
 }
 

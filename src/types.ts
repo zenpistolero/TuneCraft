@@ -76,7 +76,14 @@ export interface ScanSummary {
   updated: number;
   removed: number;
   failed: number;
+  /** Problem files stored for this library (skipped, partial tags, wrong extension, DRM). */
+  problems: number;
   elapsedMs: number;
+}
+export interface ScanProblem {
+  path: string;
+  reason: string;
+  detail: string;
 }
 export interface SortKey {
   key: string;
