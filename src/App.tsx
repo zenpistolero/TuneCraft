@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { LogicalSize } from "@tauri-apps/api/dpi";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { AgentPanel } from "./AgentPanel";
 import { AlbumGrid, forgetMissingThumbs } from "./AlbumGrid";
@@ -12,6 +14,8 @@ import { FfmpegPrompt } from "./FfmpegPrompt";
 import { SettingsDialog } from "./SettingsDialog";
 import { Problems } from "./Problems";
 import { Toolbar, type LibraryView } from "./Toolbar";
+import { QueuePanel } from "./QueuePanel";
+import { MiniPlayer } from "./MiniPlayer";
 import type {
   AlbumRow,
   AppInfo,
@@ -45,6 +49,11 @@ const ALBUM_SORTS: [string, string][] = [
 
 function App() {
   const [settings, setSettings] = useState<Settings>({ audioDevice: null, libraryFolder: null, libraryFolders: [], onlineArt: false });
+  const [queueOpen, setQueueOpen] = useState(() => localStorage.getItem("tc.queue") === "1");
+  const [mini, setMini] = useState(false);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
+  const savedWindow = useRef<{ w: number; h: number; minW: number; minH: number } | null>(null);
+  const mutedVol = useRef(1);
   const [browser, setBrowser] = useState<BrowserSel>(emptyBrowser);
   const [showBrowser, setShowBrowser] = useState(() => localStorage.getItem("tc.browser") === "1");
   const [itunesPreview, setItunesPreview] = useState<{ path: string; preview: ItunesPreview } | null>(null);
@@ -93,6 +102,97 @@ function App() {
   const refreshPlaylists = () => invoke<PlaylistInfo[]>("playlists").then(setPlaylists).catch(fail);
 
   useEffect(() => localStorage.setItem("tc.albumSort", albumSort), [albumSort]);
+  useEffect(() => localStorage.setItem("tc.queue", queueOpen ? "1" : "0"), [queueOpen]);
+
+  const enterMini = async () => {
+    try {
+      const win = getCurrentWindow();
+      const size = await win.innerSize();
+      const factor = await win.scaleFactor();
+      savedWindow.current = {
+        w: size.width / factor,
+        h: size.height / factor,
+        minW: 640,
+        minH: 420,
+      };
+      await win.setMinSize(new LogicalSize(360, 140));
+      await win.setSize(new LogicalSize(440, 176));
+      setMini(true);
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const leaveMini = async () => {
+    try {
+      const win = getCurrentWindow();
+      await win.setAlwaysOnTop(false);
+      setAlwaysOnTop(false);
+      const prev = savedWindow.current;
+      await win.setMinSize(new LogicalSize(prev?.minW ?? 640, prev?.minH ?? 420));
+      if (prev) await win.setSize(new LogicalSize(prev.w, prev.h));
+      setMini(false);
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const toggleMini = () => {
+    if (mini) void leaveMini();
+    else void enterMini();
+  };
+  const setOnTop = (on: boolean) => {
+    setAlwaysOnTop(on);
+    getCurrentWindow()
+      .setAlwaysOnTop(on)
+      .catch(fail);
+  };
+
+  useEffect(() => {
+    const typing = (el: EventTarget | null) => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (typing(e.target)) return;
+      const vol = status?.volume ?? 1;
+      if (vol > 0.001) mutedVol.current = vol;
+      if (e.ctrlKey && e.shiftKey && (e.key === "m" || e.key === "M")) {
+        e.preventDefault();
+        toggleMini();
+      } else if (e.code === "Space") {
+        e.preventDefault();
+        run(status?.state === "playing" ? "pause" : "resume");
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        run("seek", { secs: Math.max(0, (status?.positionSecs ?? 0) - 5) });
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        const next = (status?.positionSecs ?? 0) + 5;
+        const max = status?.durationSecs ?? next;
+        run("seek", { secs: Math.min(max, next) });
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        run("set_volume", { volume: Math.min(1, vol + 0.05) });
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        run("set_volume", { volume: Math.max(0, vol - 0.05) });
+      } else if ((e.key === "m" || e.key === "M") && !e.ctrlKey && !e.metaKey) {
+        run("set_volume", { volume: vol <= 0.001 ? mutedVol.current || 1 : 0 });
+      } else if (e.key === "s" || e.key === "S") {
+        run("set_shuffle", { on: !(status?.shuffle ?? false) });
+      } else if (e.key === "r" || e.key === "R") {
+        const order: PlayerStatus["repeat"][] = ["off", "all", "one"];
+        const cur = status?.repeat ?? "off";
+        run("set_repeat", { mode: order[(order.indexOf(cur) + 1) % 3] });
+      } else if (e.key === "q" || e.key === "Q") {
+        setQueueOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // status and mini are read live; rebind when they change so shortcuts stay accurate.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, mini]);
 
   useEffect(() => {
     invoke<Settings>("get_settings").then(setSettings).catch(fail);
@@ -363,6 +463,25 @@ function App() {
   const savedMissing = settings.audioDevice !== null && !devices.some((d) => d.name === settings.audioDevice);
   const navClass = (active: boolean) => "nav" + (active ? " active" : "");
 
+  if (mini) {
+    return (
+      <div className="app mini-app">
+        <MiniPlayer
+          status={status}
+          artTick={reloadTick}
+          alwaysOnTop={alwaysOnTop}
+          onAlwaysOnTop={setOnTop}
+          onPrevious={() => run("previous")}
+          onPlayPause={() => run(status?.state === "playing" ? "pause" : "resume")}
+          onNext={() => run("next")}
+          onSeek={(secs) => run("seek", { secs })}
+          onVolume={(volume) => run("set_volume", { volume })}
+          onRestore={() => void leaveMini()}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="app">
       <Toolbar
@@ -392,6 +511,9 @@ function App() {
         onView={showView}
         onSearch={setSearchInput}
         onSettings={() => setShowSettings(true)}
+        queueOpen={queueOpen}
+        onQueue={() => setQueueOpen((v) => !v)}
+        onMini={toggleMini}
       />
       {showAgent && <AgentPanel onClose={() => setShowAgent(false)} />}
 
@@ -590,9 +712,14 @@ function App() {
               onAdd={addTo}
               onChanged={refreshPlaylists}
               onError={fail}
+              onPlayNext={(paths) => run("queue_play_next", { paths })}
+              onAddQueue={(paths) => run("queue_add", { paths })}
             />
           )}
         </section>
+        {queueOpen && (
+          <QueuePanel status={status} tick={reloadTick} onError={fail} onClose={() => setQueueOpen(false)} />
+        )}
       </div>
 
       {findingCover && view.kind === "album" && (

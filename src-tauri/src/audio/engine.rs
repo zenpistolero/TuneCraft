@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use super::Repeat;
 use super::pipeline::{Event, Pipeline};
+use super::replaygain::Config as RgConfig;
 
 /// Frames decoded per worker step.
 const CHUNK_FRAMES: usize = 2048;
@@ -82,6 +83,7 @@ struct Shared {
     volume: AtomicU32,
     shuffle: AtomicBool,
     repeat: AtomicU8,
+    replaygain: Mutex<RgConfig>,
     out_rate: u32,
     out_ch: usize,
     /// Name of the output device that was opened.
@@ -99,7 +101,11 @@ impl Shared {
 enum Cmd {
     Play(Vec<PathBuf>, f64),
     Enqueue(Vec<PathBuf>),
+    PlayNext(Vec<PathBuf>),
+    RemoveAt(usize),
+    MoveItem(usize, usize),
     ClearUpcoming,
+    SetReplayGain(RgConfig),
     Next,
     /// Start this play-order position. The worker drops buffered audio first.
     Jump(usize),
@@ -129,6 +135,10 @@ pub struct Status {
     pub shuffle: bool,
     /// "off", "all" or "one".
     pub repeat: Repeat,
+    /// ReplayGain mode: "off", "track" or "album".
+    pub replaygain: String,
+    /// Pre-amp in dB added before ReplayGain peak limiting.
+    pub replaygain_preamp: f32,
 }
 
 /// Handle to the playback engine. Dropping it stops playback and closes the device.
@@ -188,6 +198,29 @@ impl Engine {
     /// Adds files to the end of the queue (playback starts if it was idle).
     pub fn enqueue(&self, paths: Vec<PathBuf>) {
         self.send(Cmd::Enqueue(paths));
+    }
+
+    /// Inserts files immediately after the current track.
+    pub fn play_next(&self, paths: Vec<PathBuf>) {
+        self.send(Cmd::PlayNext(paths));
+    }
+
+    /// Removes the track at play-order position `pos`.
+    pub fn remove_at(&self, pos: usize) {
+        self.send(Cmd::RemoveAt(pos));
+    }
+
+    /// Moves the track at play-order `from` to `to`.
+    pub fn move_item(&self, from: usize, to: usize) {
+        self.send(Cmd::MoveItem(from, to));
+    }
+
+    /// Sets ReplayGain mode and pre-amp. Applied to the tracks already open.
+    pub fn set_replaygain(&self, cfg: RgConfig) {
+        if let Ok(mut slot) = self.shared.replaygain.lock() {
+            *slot = cfg;
+        }
+        self.send(Cmd::SetReplayGain(cfg));
     }
 
     /// Removes every queued track after the current one.
@@ -263,6 +296,18 @@ impl Engine {
             error: ring.error.clone(),
             shuffle: self.shared.shuffle.load(Ordering::Relaxed),
             repeat: Repeat::from_u8(self.shared.repeat.load(Ordering::Relaxed)),
+            replaygain: self
+                .shared
+                .replaygain
+                .lock()
+                .map(|c| c.mode.as_str().to_string())
+                .unwrap_or_else(|_| "off".into()),
+            replaygain_preamp: self
+                .shared
+                .replaygain
+                .lock()
+                .map(|c| c.preamp_db)
+                .unwrap_or(0.0),
         };
         if ring.playing {
             status.state = if self.shared.paused.load(Ordering::Relaxed) {
@@ -336,6 +381,9 @@ fn worker_main(
                         ring.exhausted = false;
                         pipeline.set_repeat(Repeat::from_u8(shared.repeat.load(Ordering::Relaxed)));
                         pipeline.set_shuffle(shared.shuffle.load(Ordering::Relaxed));
+                        if let Ok(cfg) = shared.replaygain.lock() {
+                            pipeline.set_replaygain(*cfg);
+                        }
                         pipeline.set_queue(paths, start);
                         sync_queue(&mut ring, &pipeline);
                         active = true;
@@ -348,6 +396,37 @@ fn worker_main(
                             active = true;
                         }
                     }
+                    Cmd::PlayNext(paths) => {
+                        pipeline.play_next(paths);
+                        sync_queue(&mut ring, &pipeline);
+                        if ring.playing {
+                            ring.exhausted = false;
+                            active = true;
+                        }
+                    }
+                    Cmd::RemoveAt(pos) => match pipeline.remove_at(pos) {
+                        Ok(removed_current) => {
+                            sync_queue(&mut ring, &pipeline);
+                            if removed_current {
+                                ring.flush();
+                                pipeline.reset_counter();
+                                ring.exhausted = false;
+                                active = ring.playing && pipeline.queue_len() > 0;
+                                if pipeline.queue_len() == 0 {
+                                    ring.playing = false;
+                                    active = false;
+                                }
+                            }
+                        }
+                        Err(e) => ring.error = Some(e),
+                    },
+                    Cmd::MoveItem(from, to) => match pipeline.move_item(from, to) {
+                        Ok(()) => {
+                            sync_queue(&mut ring, &pipeline);
+                        }
+                        Err(e) => ring.error = Some(e),
+                    },
+                    Cmd::SetReplayGain(cfg) => pipeline.set_replaygain(cfg),
                     Cmd::ClearUpcoming => {
                         pipeline.clear_upcoming();
                         sync_queue(&mut ring, &pipeline);
@@ -459,6 +538,7 @@ fn open_output(name: Option<&str>) -> Result<(Arc<Shared>, cpal::Stream), String
         volume: AtomicU32::new(1.0f32.to_bits()),
         shuffle: AtomicBool::new(false),
         repeat: AtomicU8::new(Repeat::Off as u8),
+        replaygain: Mutex::new(RgConfig::default()),
         out_rate: supported.sample_rate(),
         out_ch: usize::from(supported.channels()),
         device_name: super::device_name(&device),

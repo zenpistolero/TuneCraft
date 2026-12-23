@@ -29,6 +29,14 @@ pub struct Settings {
     /// Look up missing album covers online (MusicBrainz and the Cover Art Archive). Off by default:
     /// nothing is sent anywhere until the user turns it on.
     pub online_art: bool,
+    /// Shuffle the play queue. Remembered between runs.
+    pub shuffle: bool,
+    /// Repeat mode: "off", "all" or "one".
+    pub repeat: String,
+    /// ReplayGain: "off", "track" or "album".
+    pub replaygain: String,
+    /// Pre-amp in dB added on top of ReplayGain.
+    pub replaygain_preamp: f32,
 }
 
 fn file(dir: &Path) -> PathBuf {
@@ -44,6 +52,12 @@ impl Settings {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         s.migrate_folders();
+        if s.repeat.is_empty() {
+            s.repeat = "off".into();
+        }
+        if s.replaygain.is_empty() {
+            s.replaygain = "off".into();
+        }
         s
     }
 
@@ -110,7 +124,12 @@ mod tests {
     #[test]
     fn settings_round_trip_and_default() {
         let dir = std::env::temp_dir().join(format!("tunecraft-settings-{}", std::process::id()));
-        assert_eq!(Settings::load(&dir), Settings::default());
+        let defaults = Settings {
+            repeat: "off".into(),
+            replaygain: "off".into(),
+            ..Settings::default()
+        };
+        assert_eq!(Settings::load(&dir), defaults);
         let s = Settings {
             audio_device: Some("Speakers".into()),
             library_folder: None,
@@ -121,6 +140,10 @@ mod tests {
             ffmpeg_custom_path: None,
             ffmpeg_dont_ask: true,
             online_art: true,
+            shuffle: true,
+            repeat: "all".into(),
+            replaygain: "track".into(),
+            replaygain_preamp: 1.5,
         };
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), s);

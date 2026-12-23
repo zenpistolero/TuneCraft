@@ -43,7 +43,8 @@ tunecraft seek 1:30 | +10 | -10 | 90
 tunecraft volume 40
 tunecraft shuffle on | off
 tunecraft repeat off | all | one
-tunecraft queue | queue add jazz --limit 5 | queue clear
+tunecraft queue | queue add jazz --limit 5 | queue next jazz | queue remove 2 | queue move 2 4 | queue clear
+tunecraft replaygain off | track | album [--preamp 1.5]
 tunecraft search miles davis --sort genre,-year --limit 10 [--albums]
 tunecraft problems [--reason "DRM-protected"] [--limit 200]
 tunecraft info current                    all fields of the playing track (or a track id)
@@ -85,7 +86,7 @@ Exit codes: 0 ok, 1 the app refused or failed, 2 the app cannot be found (not ru
 
 **Cursor** (`~/.cursor/mcp.json` or the project's `.cursor/mcp.json`): the same `mcpServers` block. For another data folder add `"env": { "TUNECRAFT_DATA_DIR": "..." }`.
 
-Tools: `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `set_shuffle`, `set_repeat`, `get_queue`, `queue_add`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`, `list_library`, `add_library_folder`, `remove_library_folder`, `scan_library`, `import_playlist`, `import_itunes`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
+Tools: `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `set_shuffle`, `set_repeat`, `set_replaygain`, `get_queue`, `queue_add`, `queue_play_next`, `queue_remove`, `queue_move`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`, `list_library`, `add_library_folder`, `remove_library_folder`, `scan_library`, `import_playlist`, `import_itunes`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
 
 `fetch_art` looks up covers from MusicBrainz and the Cover Art Archive. With no arguments it returns progress. `albumArtist` and `album` fetch that album now. `missing: true` starts the background search for albums that have no cover (`retryNone` searches again where an earlier search found nothing). `cancel: true` stops that search after the current album. It is refused while Online covers is off in the app, and it does not turn that setting on. The same one-request-per-second MusicBrainz limit applies. Images are cached in the app data folder; music files are never written, and local art still wins for display.
 
@@ -95,7 +96,7 @@ Base `http://127.0.0.1:<port>/v1`, JSON in and out, `Authorization: Bearer <toke
 
 | Method and path | Body / query | Does |
 |---|---|---|
-| GET `/status` | | state, position, volume, `shuffle`, `repeat` (`off`, `all`, `one`), current `track` (with rating, counts), `device`, queue size |
+| GET `/status` | | state, position, volume, `shuffle`, `repeat` (`off`, `all`, `one`), `replaygain` (`off`, `track`, `album`), `replaygainPreamp`, current `track` (with rating, counts), `device`, queue size |
 | GET `/events` | | server-sent events: `event: status` on track/state/volume/queue changes, a comment ping every 15 s |
 | POST `/play` | a track selector (below), `force` | replace the queue and play; empty body resumes |
 | POST `/pause` `/resume` `/stop` `/next` `/previous` | | transport (these never open the sound card when idle) |
@@ -103,9 +104,14 @@ Base `http://127.0.0.1:<port>/v1`, JSON in and out, `Authorization: Bearer <toke
 | POST `/volume` | `{"volume":0.4}` (0 to 1) | |
 | POST `/shuffle` | `{"on":true}` | permute the not-yet-playing tracks, or restore queue order. Does not open the sound card |
 | POST `/repeat` | `{"mode":"off"\|"all"\|"one"}` | `all` replays the current play order; `one` restarts the current track. Does not open the sound card |
+| POST `/replaygain` | `{"mode":"off"\|"track"\|"album","preamp":0}` | ReplayGain mode and optional pre-amp in dB. Does not open the sound card |
 | GET `/queue` | `offset`, `limit` | queue from the current track |
 | POST `/queue` | a track selector | append (starts playing if idle) |
+| POST `/queue/next` | a track selector | insert immediately after the current track (play next) |
+| POST `/queue/move` | `{"from":0,"to":2}` | reorder (0-based play-order positions) |
+| POST `/queue/jump` | `{"position":3}` | start that queue position |
 | DELETE `/queue` | | drop everything after the current track |
+| DELETE `/queue/{position}` | | remove one item (0-based) |
 | GET `/search` | `q`, `sort` (`genre,artist,-year`), `limit` (max 200), `offset` | full-text search: `{total, tracks}` |
 | GET `/albums` | `q`, `sort` (artist, album, year, recent), `limit`, `offset` | |
 | GET `/tracks/{id\|current}` | | one track |
@@ -150,9 +156,8 @@ Rating is 0-100 (20 per star) inside rules. Text fields: title, artist, album_ar
 
 ## Not done yet
 
-- **OS media controls** (media keys, lock-screen and "now playing" panels: SMTC on Windows, MPRIS on Linux, Now Playing on macOS) are still on the roadmap.
+- OS media controls publish now-playing metadata and answer media keys when the platform session is available; they no-op in headless environments.
 - No tag editing or file-organization endpoints yet; those need the preview and undo rules first.
-- "Play next" (insert after the current track) is not available; queue add appends.
 - The event stream is one-way and has no authentication beyond the same bearer token.
 - Playback endpoints open the sound card on first use, like the UI.
 - Stopping the API while someone is connected to `/events` closes that stream within a second.
