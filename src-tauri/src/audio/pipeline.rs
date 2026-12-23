@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use super::Repeat;
 use super::decode::TrackSource;
+use super::replaygain::{self, Config as RgConfig};
 
 /// Something the engine should know about, in stream order.
 #[derive(Debug, Clone)]
@@ -95,6 +96,7 @@ pub struct Pipeline {
     repeat: Repeat,
     shuffle: bool,
     rng: Rng,
+    replaygain: RgConfig,
 }
 
 impl Pipeline {
@@ -114,6 +116,18 @@ impl Pipeline {
             repeat: Repeat::Off,
             shuffle: false,
             rng: Rng::new(),
+            replaygain: RgConfig::default(),
+        }
+    }
+
+    /// Updates ReplayGain mode/pre-amp and reapplies it to the open tracks.
+    pub fn set_replaygain(&mut self, cfg: RgConfig) {
+        self.replaygain = cfg;
+        if let Some(slot) = self.current.as_mut() {
+            apply_gain(slot, cfg);
+        }
+        if let Some(slot) = self.next.as_mut() {
+            apply_gain(slot, cfg);
         }
     }
 
@@ -145,6 +159,80 @@ impl Pipeline {
         if self.shuffle {
             self.shuffle_upcoming();
         }
+    }
+
+    /// Inserts files immediately after the current track (or at the start if idle).
+    /// Shuffle does not move these tracks: they play next, in the given order.
+    pub fn play_next(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.rewind_preopen();
+        let at = match &self.current {
+            Some(c) => c.index + 1,
+            None => self.next_pos.min(self.order.len()),
+        };
+        let start = self.paths.len();
+        let n = paths.len();
+        self.paths.extend(paths);
+        let inserted: Vec<usize> = (start..start + n).collect();
+        self.order.splice(at..at, inserted);
+        if self.current.is_some() {
+            self.next_pos = at;
+        }
+    }
+
+    /// Removes the track at play-order position `pos`. Returns true when the current track
+    /// was removed (the caller should drop buffered audio).
+    pub fn remove_at(&mut self, pos: usize) -> Result<bool, String> {
+        if pos >= self.order.len() {
+            return Err("no such queue position".into());
+        }
+        self.rewind_preopen();
+        let removing_current = self.current.as_ref().is_some_and(|c| c.index == pos);
+        if removing_current {
+            self.current = None;
+        } else if let Some(slot) = self.current.as_mut()
+            && slot.index > pos
+        {
+            slot.index -= 1;
+        }
+        self.order.remove(pos);
+        self.compact_paths();
+        self.next_pos = match &self.current {
+            Some(c) => c.index + 1,
+            None => pos.min(self.order.len()),
+        };
+        Ok(removing_current)
+    }
+
+    /// Moves the track at play-order `from` to `to`.
+    pub fn move_item(&mut self, from: usize, to: usize) -> Result<(), String> {
+        let len = self.order.len();
+        if from >= len || to >= len {
+            return Err("no such queue position".into());
+        }
+        if from == to {
+            return Ok(());
+        }
+        self.rewind_preopen();
+        let item = self.order.remove(from);
+        self.order.insert(to, item);
+        if let Some(slot) = self.current.as_mut() {
+            let mut idx = slot.index;
+            if idx == from {
+                idx = to;
+            } else if from < idx && to >= idx {
+                idx -= 1;
+            } else if from > idx && to <= idx {
+                idx += 1;
+            }
+            slot.index = idx;
+            self.next_pos = idx + 1;
+        } else if self.next_pos == from {
+            self.next_pos = to;
+        }
+        Ok(())
     }
 
     /// Drops every track after the one that is playing, keeping that one.
@@ -451,7 +539,9 @@ impl Pipeline {
                     Ok((src, start_at))
                 });
             match opened {
-                Ok((src, start_secs)) => {
+                Ok((mut src, start_secs)) => {
+                    let tags = replaygain::read_file(&path);
+                    src.set_gain(self.replaygain.linear_gain(&tags));
                     let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
                     self.next = Some(Slot {
                         src,
@@ -465,6 +555,11 @@ impl Pipeline {
             }
         }
     }
+}
+
+fn apply_gain(slot: &mut Slot, cfg: RgConfig) {
+    let tags = replaygain::read_file(&slot.path);
+    slot.src.set_gain(cfg.linear_gain(&tags));
 }
 
 enum ReadOutcome {
@@ -776,5 +871,40 @@ mod tests {
         assert_eq!(p.queue_len(), 2);
         assert!(p.jump(9).is_err());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn play_next_inserts_after_the_current_track() {
+        let paths: Vec<PathBuf> = (0..3).map(|i| PathBuf::from(format!("t{i}.wav"))).collect();
+        let mut p = Pipeline::new(44100, 2);
+        p.set_queue(paths, 0.0);
+        p.play_next(vec![PathBuf::from("next.wav")]);
+        let order: Vec<String> = p
+            .play_paths()
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        // Nothing is open yet, so "next" lands at the start of the upcoming list.
+        assert_eq!(order[0], "next.wav");
+        assert_eq!(p.queue_len(), 4);
+    }
+
+    #[test]
+    fn remove_and_reorder_update_the_play_order() {
+        let paths: Vec<PathBuf> = (0..4).map(|i| PathBuf::from(format!("t{i}.wav"))).collect();
+        let mut p = Pipeline::new(44100, 2);
+        p.set_queue(paths, 0.0);
+        p.move_item(0, 2).unwrap();
+        let names = |p: &Pipeline| {
+            p.play_paths()
+                .iter()
+                .map(|x| x.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&p), vec!["t1.wav", "t2.wav", "t0.wav", "t3.wav"]);
+        p.remove_at(1).unwrap();
+        assert_eq!(names(&p), vec!["t1.wav", "t0.wav", "t3.wav"]);
+        assert!(p.remove_at(9).is_err());
+        assert!(p.move_item(0, 9).is_err());
     }
 }

@@ -115,6 +115,35 @@ pub fn definitions() -> Vec<Value> {
             obj(json!({}), &[]),
         ),
         tool(
+            "queue_play_next",
+            &sel(" Inserts the tracks immediately after the current one (starts playing if idle)."),
+            obj(selector_props(), &[]),
+        ),
+        tool(
+            "queue_remove",
+            "Remove the track at this queue position (0-based, as returned by get_queue).",
+            obj(json!({"position": {"type": "integer"}}), &["position"]),
+        ),
+        tool(
+            "queue_move",
+            "Move a queued track from one position to another (0-based).",
+            obj(
+                json!({"from": {"type": "integer"}, "to": {"type": "integer"}}),
+                &["from", "to"],
+            ),
+        ),
+        tool(
+            "set_replaygain",
+            "Set ReplayGain: off, track or album, and optional preamp in dB.",
+            obj(
+                json!({
+                    "mode": {"type": "string", "enum": ["off", "track", "album"]},
+                    "preamp": {"type": "number"}
+                }),
+                &["mode"],
+            ),
+        ),
+        tool(
             "list_problems",
             "Files the last scan skipped or only partly read. Each row has a path and a reason: unreadable or corrupt, unsupported format, wrong extension, DRM-protected, or tags salvaged or partial. Music files are never modified.",
             obj(
@@ -366,6 +395,19 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
         ),
         "queue_add" => ("POST", "/v1/queue".into(), body()),
         "queue_clear" => ("DELETE", "/v1/queue".into(), None),
+        "queue_play_next" => ("POST", "/v1/queue/next".into(), body()),
+        "queue_remove" => (
+            "DELETE",
+            format!(
+                "/v1/queue/{}",
+                args.get("position")
+                    .and_then(Value::as_u64)
+                    .ok_or("position is required")?
+            ),
+            None,
+        ),
+        "queue_move" => ("POST", "/v1/queue/move".into(), body()),
+        "set_replaygain" => ("POST", "/v1/replaygain".into(), body()),
         "list_problems" => (
             "GET",
             format!(
@@ -593,7 +635,7 @@ mod tests {
             let name = d["name"].as_str().unwrap();
             assert_eq!(d["inputSchema"]["type"], "object", "{name}");
             assert!(!d["description"].as_str().unwrap().is_empty());
-            let mut args = json!({"id": 1, "track": "current", "stars": 3, "slot": 1, "value": "x", "favorite": true});
+            let mut args = json!({"id": 1, "track": "current", "stars": 3, "slot": 1, "value": "x", "favorite": true, "position": 0, "from": 0, "to": 1, "mode": "off", "on": true, "volume": 0.5});
             args["name"] = json!("n");
             assert!(plan(name, &args).is_ok(), "{name} has no plan");
         }

@@ -237,6 +237,28 @@ html, body, #root { height: 100%; margin: 0; }
 .days { width: 4.5rem; }
 button.primary { background: #2d7ff9; color: white; border-color: #2d7ff9; }
 
+.queue { width: 18rem; flex: none; display: flex; flex-direction: column; border-left: 1px solid var(--tc-border); min-height: 0; }
+.queue-head { display: flex; align-items: center; gap: 0.4rem; padding: 0.4rem 0.5rem; border-bottom: 1px solid var(--tc-border); }
+.queue-head strong { flex: 1; }
+.queue-head button, .queue-row button { font: inherit; color: inherit; background: var(--tc-button-bg); border: 1px solid var(--tc-border); border-radius: var(--tc-radius); height: var(--tc-control-h); padding: 0 0.45rem; cursor: pointer; }
+.queue-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+.queue-row { display: flex; align-items: center; gap: 0.35rem; padding: 0.25rem 0.45rem; cursor: grab; }
+.queue-row.playing { background: var(--tc-accent-soft); }
+.queue-row.drop-target { outline: 2px solid var(--tc-accent); outline-offset: -2px; }
+.queue-pos { width: 1.4rem; opacity: 0.7; font-variant-numeric: tabular-nums; }
+.queue-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.queue-title, .queue-artist { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-artist { opacity: 0.7; font-size: 0.85em; }
+.queue-time { opacity: 0.7; font-size: 0.85em; }
+
+.mini-app { height: 100%; }
+.mini { display: flex; gap: 0.7rem; padding: 0.6rem; height: 100%; box-sizing: border-box; }
+.mini-art { width: 96px; height: 96px; object-fit: cover; border-radius: var(--tc-radius); background: var(--tc-button-hover); flex: none; }
+.mini-art-empty { display: inline-block; }
+.mini-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.35rem; }
+.mini-transport, .mini-foot { display: flex; align-items: center; gap: 0.4rem; }
+.mini button { font: inherit; color: inherit; background: var(--tc-button-bg); border: 1px solid var(--tc-border); border-radius: var(--tc-radius); height: var(--tc-control-h); padding: 0 0.55rem; cursor: pointer; }
+
 /* Online covers */
 .coverbar { position: relative; margin-left: auto; }
 .coverpanel { position: absolute; right: 0; top: 100%; z-index: 6; width: 26rem; max-width: 80vw; padding: 0.6rem 0.8rem; background: Canvas; border: 1px solid #8886; border-radius: 6px; display: flex; flex-direction: column; gap: 0.5rem; box-shadow: 0 4px 16px #0004; }

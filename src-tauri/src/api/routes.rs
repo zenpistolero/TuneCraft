@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::App;
-use crate::audio::{self, Repeat};
+use crate::audio::{self, Repeat, ReplayGainMode};
 use crate::db::{Db, SmartRules, SortKey, Source, TrackRow};
 
 /// A parsed request that has already passed authentication.
@@ -89,12 +89,19 @@ fn route(app: &App, req: &Req) -> R {
         ("POST", ["volume"]) => volume(app, b),
         ("POST", ["shuffle"]) => set_shuffle(app, b),
         ("POST", ["repeat"]) => set_repeat(app, b),
+        ("POST", ["replaygain"]) => set_replaygain(app, b),
         ("GET", ["queue"]) => queue_list(app, q),
         ("POST", ["queue"]) => queue_add(app, b),
+        ("POST", ["queue", "next"]) => queue_play_next(app, b),
+        ("POST", ["queue", "move"]) => queue_move(app, b),
+        ("POST", ["queue", "jump"]) => queue_jump(app, b),
         ("DELETE", ["queue"]) => {
-            eng(app, |e| e.clear_upcoming())?;
+            if app.status().state != "stopped" {
+                eng(app, |e| e.clear_upcoming())?;
+            }
             ok()
         }
+        ("DELETE", ["queue", pos]) => queue_remove(app, pos),
         ("GET", ["search"]) => search(app, q),
         ("GET", ["albums"]) => albums(app, q),
         ("GET", ["problems"]) => problems(app, q),
@@ -386,6 +393,20 @@ fn set_repeat(app: &App, b: &Value) -> R {
     ok()
 }
 
+fn set_replaygain(app: &App, b: &Value) -> R {
+    let mode = b
+        .get("mode")
+        .and_then(Value::as_str)
+        .ok_or_else(|| err(400, "mode must be off, track or album"))?;
+    let preamp = b
+        .get("preamp")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or_else(|| app.replaygain.lock().map(|c| c.preamp_db).unwrap_or(0.0));
+    app.set_replaygain(ReplayGainMode::parse(mode)?, preamp)?;
+    ok()
+}
+
 fn seek(app: &App, b: &Value) -> R {
     let st = app.status();
     let target = match (
@@ -462,6 +483,61 @@ fn queue_add(app: &App, b: &Value) -> R {
         eng(app, |e| e.enqueue(list))?;
     }
     Ok(json!({ "ok": true, "queued": n }))
+}
+
+fn queue_play_next(app: &App, b: &Value) -> R {
+    let db = app.db()?;
+    let paths = selector_paths(&db, b)?;
+    let n = paths.len();
+    let list: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    guard_hdmi(app, b)?;
+    if app.status().state == "stopped" {
+        app.note_user_skip();
+        eng(app, |e| e.play(list, 0.0))?;
+    } else {
+        eng(app, |e| e.play_next(list))?;
+    }
+    Ok(json!({ "ok": true, "queued": n }))
+}
+
+fn queue_remove(app: &App, pos: &str) -> R {
+    let position: usize = pos
+        .parse()
+        .map_err(|_| err(400, "queue position must be a number"))?;
+    if app.status().state == "stopped" {
+        return Err(err(409, "nothing is playing"));
+    }
+    eng(app, |e| e.remove_at(position))?;
+    ok()
+}
+
+fn queue_move(app: &App, b: &Value) -> R {
+    let from = b
+        .get("from")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| err(400, "from must be a queue position"))? as usize;
+    let to = b
+        .get("to")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| err(400, "to must be a queue position"))? as usize;
+    if app.status().state == "stopped" {
+        return Err(err(409, "nothing is playing"));
+    }
+    eng(app, |e| e.move_item(from, to))?;
+    ok()
+}
+
+fn queue_jump(app: &App, b: &Value) -> R {
+    let position = b
+        .get("position")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| err(400, "position must be a queue position"))? as usize;
+    if app.status().state == "stopped" {
+        return Err(err(409, "nothing is playing"));
+    }
+    app.note_user_skip();
+    eng(app, |e| e.jump(position))?;
+    ok()
 }
 
 // ----- library -----

@@ -78,9 +78,11 @@ export interface TableProps {
   onError: (e: unknown) => void;
   /** Library roots that are currently unreachable; matching rows are marked offline. */
   offlineRoots?: string[];
+  onPlayNext?: (paths: string[]) => void;
+  onAddQueue?: (paths: string[]) => void;
 }
 
-export function TrackTable({ base, reloadTick, status, playlists, manualId, onAdd, onChanged, onError, offlineRoots = [] }: TableProps) {
+export function TrackTable({ base, reloadTick, status, playlists, manualId, onAdd, onChanged, onError, offlineRoots = [], onPlayNext, onAddQueue }: TableProps) {
   const [columns, setColumns] = useState<string[]>(() =>
     load("tc.columns", DEFAULT_COLUMNS, (v) => Array.isArray(v) && v.length > 0 && v.every((k) => colKeys.has(k))),
   );
@@ -315,6 +317,12 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
             ))}
           </div>
         </details>
+        <button type="button" disabled={!sel} onClick={() => sel && onPlayNext?.([sel.path])}>
+          Play next
+        </button>
+        <button type="button" disabled={!sel} onClick={() => sel && onAddQueue?.([sel.path])}>
+          Add to queue
+        </button>
         <select value="" disabled={!sel || manual.length === 0} onChange={(e) => sel && addTo(e.target.value, { paths: [sel.path] })}>
           <option value="">{manual.length === 0 ? "No playlists yet" : "Add selected to…"}</option>
           {manual.map((p) => (
@@ -398,6 +406,11 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
                 }}
                 onClick={() => setSelected(selected === v.index ? null : v.index)}
                 onDoubleClick={() => run("source_play", { source, offset: v.index })}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  if (!t) return;
+                  setSelected(v.index);
+                }}
                 title={offline ? "This file is on an offline drive" : undefined}
               >
                 {shown.map((c) => (

@@ -4,14 +4,16 @@
 //! - [`pipeline`]: the track queue; pre-opens the next track so samples flow with no gap
 //! - [`engine`]: worker thread plus the cpal output callback, with play/pause/next/previous/seek/volume/shuffle/repeat
 //!
-//! Still to come: ReplayGain and exclusive-mode output (WASAPI / CoreAudio).
+//! ReplayGain is applied per track from file tags. Still to come: exclusive-mode output (WASAPI / CoreAudio).
 //! Playback must stay in Rust, never in the webview.
 
 pub mod decode;
 pub mod engine;
 pub mod pipeline;
+pub mod replaygain;
 
 pub use engine::{Engine, Status, Transition};
+pub use replaygain::{Config as ReplayGainConfig, Mode as ReplayGainMode};
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use serde::Serialize;

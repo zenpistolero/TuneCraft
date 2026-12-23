@@ -146,6 +146,8 @@ pub struct AsfInfo {
     /// True when the file is DRM-protected and cannot be decoded. Set when the header contains a
     /// Content Encryption or Extended Content Encryption object, or an Is_Protected attribute.
     pub drm: bool,
+    /// ReplayGain tags, when the file has them.
+    pub replaygain: crate::audio::replaygain::Tags,
 }
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
@@ -472,6 +474,12 @@ fn parse_header(body: &[u8], want_picture: bool) -> AsfInfo {
     if !info.drm && protected_attribute(&attrs) {
         info.drm = true;
     }
+    let rg_pairs: Vec<(String, String)> = attrs
+        .iter()
+        .filter_map(|a| a.text().map(|v| (a.name.clone(), v)))
+        .collect();
+    info.replaygain =
+        crate::audio::replaygain::from_map(rg_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
 
     let mut best: Option<(u8, &[u8])> = None;
     for a in attrs
