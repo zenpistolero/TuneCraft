@@ -200,6 +200,13 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX tracks_genre_nocase ON tracks (genre COLLATE NOCASE);
     CREATE INDEX tracks_artist_nocase ON tracks (artist COLLATE NOCASE);
     CREATE INDEX tracks_album_nocase ON tracks (album COLLATE NOCASE);",
+    "-- ReplayGain (track/album gain in dB, peaks as linear sample values). Existing files are
+    -- re-read once so a library scanned before this change picks the tags up.
+    ALTER TABLE tracks ADD COLUMN rg_track_gain REAL;
+    ALTER TABLE tracks ADD COLUMN rg_track_peak REAL;
+    ALTER TABLE tracks ADD COLUMN rg_album_gain REAL;
+    ALTER TABLE tracks ADD COLUMN rg_album_peak REAL;
+    UPDATE tracks SET mtime = 0;",
     "-- Tag and cover-art edits: a plan is the preview, a batch is an applied write, and the
     -- undo rows keep the prior tags and embedded pictures so the batch can be reversed.
     CREATE TABLE tag_plans (
@@ -254,6 +261,11 @@ pub struct Track {
     pub has_art: bool,
     /// Rating found in the file's tags (0-100); used once to seed the user's rating.
     pub seed_rating: Option<i64>,
+    /// ReplayGain track gain in dB.
+    pub rg_track_gain: Option<f64>,
+    pub rg_track_peak: Option<f64>,
+    pub rg_album_gain: Option<f64>,
+    pub rg_album_peak: Option<f64>,
 }
 
 /// A stored track joined with the user's data, as shown in the songs table.
@@ -405,13 +417,15 @@ impl Db {
                 .prepare_cached(
                     "INSERT INTO tracks (path, mtime, size, title, artist, album_artist, album,
                         track_no, disc_no, year, genre, composer, comment, grouping, bpm,
-                        duration_ms, codec, sample_rate, bitrate, bit_depth, channels, has_art)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)
+                        duration_ms, codec, sample_rate, bitrate, bit_depth, channels, has_art,
+                        rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)
                      ON CONFLICT(path) DO UPDATE SET
                         mtime=?2, size=?3, title=?4, artist=?5, album_artist=?6, album=?7,
                         track_no=?8, disc_no=?9, year=?10, genre=?11, composer=?12, comment=?13,
                         grouping=?14, bpm=?15, duration_ms=?16, codec=?17, sample_rate=?18,
-                        bitrate=?19, bit_depth=?20, channels=?21, has_art=?22",
+                        bitrate=?19, bit_depth=?20, channels=?21, has_art=?22,
+                        rg_track_gain=?23, rg_track_peak=?24, rg_album_gain=?25, rg_album_peak=?26",
                 )
                 .map_err(|e| e.to_string())?;
             let mut seed = tx
@@ -451,7 +465,11 @@ impl Db {
                     t.bitrate,
                     t.bit_depth,
                     t.channels,
-                    t.has_art
+                    t.has_art,
+                    t.rg_track_gain,
+                    t.rg_track_peak,
+                    t.rg_album_gain,
+                    t.rg_album_peak
                 ])
                 .map_err(|e| e.to_string())?;
             }

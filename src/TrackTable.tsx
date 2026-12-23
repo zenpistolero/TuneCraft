@@ -79,9 +79,11 @@ export interface TableProps {
   /** Library roots that are currently unreachable; matching rows are marked offline. */
   offlineRoots?: string[];
   onEditTags?: (tracks: Track[]) => void;
+  onPlayNext?: (paths: string[]) => void;
+  onAddQueue?: (paths: string[]) => void;
 }
 
-export function TrackTable({ base, reloadTick, status, playlists, manualId, onAdd, onChanged, onError, offlineRoots = [], onEditTags }: TableProps) {
+export function TrackTable({ base, reloadTick, status, playlists, manualId, onAdd, onChanged, onError, offlineRoots = [], onEditTags, onPlayNext, onAddQueue }: TableProps) {
   const [columns, setColumns] = useState<string[]>(() =>
     load("tc.columns", DEFAULT_COLUMNS, (v) => Array.isArray(v) && v.length > 0 && v.every((k) => colKeys.has(k))),
   );
@@ -351,6 +353,20 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
         >
           Edit Tags…
         </button>
+        <button
+          type="button"
+          disabled={picked.size === 0}
+          onClick={() => onPlayNext?.(pickedTracks().map((t) => t.path))}
+        >
+          Play next
+        </button>
+        <button
+          type="button"
+          disabled={picked.size === 0}
+          onClick={() => onAddQueue?.(pickedTracks().map((t) => t.path))}
+        >
+          Add to queue
+        </button>
         <select
           value=""
           disabled={picked.size === 0 || manual.length === 0}
@@ -441,6 +457,11 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
                 }}
                 onClick={(e) => clickRow(v.index, e)}
                 onDoubleClick={() => run("source_play", { source, offset: v.index })}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  if (!t) return;
+                  setSelected(v.index);
+                }}
                 title={offline ? "This file is on an offline drive" : undefined}
               >
                 {shown.map((c) => (

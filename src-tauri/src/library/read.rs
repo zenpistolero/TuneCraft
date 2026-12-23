@@ -424,6 +424,11 @@ fn apply_lofty(track: &mut Track, tagged: &TaggedFile, ext: &str) {
         track.disc_no = tag.disk().map(i64::from);
         track.year = tag.date().map(|d| i64::from(d.year));
         track.has_art = tag.picture_count() > 0;
+        let rg = crate::audio::replaygain::from_lofty(tag);
+        track.rg_track_gain = rg.track_gain.map(f64::from);
+        track.rg_track_peak = rg.track_peak.map(f64::from);
+        track.rg_album_gain = rg.album_gain.map(f64::from);
+        track.rg_album_peak = rg.album_peak.map(f64::from);
     }
     let props = tagged.properties();
     let duration = props.duration().as_millis() as i64;
@@ -599,6 +604,10 @@ fn read_asf(path: &Path, mut track: Track) -> Option<(Track, bool)> {
     track.bitrate = info.bitrate;
     track.has_art = info.has_art;
     track.codec = info.codec.or(track.codec);
+    track.rg_track_gain = info.replaygain.track_gain.map(f64::from);
+    track.rg_track_peak = info.replaygain.track_peak.map(f64::from);
+    track.rg_album_gain = info.replaygain.album_gain.map(f64::from);
+    track.rg_album_peak = info.replaygain.album_peak.map(f64::from);
     Some((track, info.drm))
 }
 

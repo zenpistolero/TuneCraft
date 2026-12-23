@@ -11,6 +11,18 @@ export interface Settings {
   ffmpegCustomPath?: string | null;
   ffmpegDontAsk?: boolean;
   onlineArt: boolean;
+  shuffle?: boolean;
+  repeat?: string;
+  replaygain?: string;
+  replaygainPreamp?: number;
+}
+export interface QueueItem {
+  position: number;
+  path: string;
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  durationMs: number | null;
 }
 export interface LibraryRoot {
   path: string;
@@ -62,6 +74,10 @@ export interface PlayerStatus {
   volume: number;
   shuffle: boolean;
   repeat: "off" | "all" | "one";
+  queueLen?: number;
+  index?: number | null;
+  replaygain?: "off" | "track" | "album";
+  replaygainPreamp?: number;
   /** From the library, when the playing file is in it. */
   title: string | null;
   artist: string | null;

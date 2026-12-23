@@ -27,6 +27,9 @@ interface Props {
   onView: (view: LibraryView) => void;
   onSearch: (text: string) => void;
   onSettings: () => void;
+  queueOpen: boolean;
+  onQueue: () => void;
+  onMini: () => void;
 }
 
 const REPEAT_NEXT: Record<PlayerStatus["repeat"], PlayerStatus["repeat"]> = {
@@ -122,6 +125,9 @@ export function Toolbar({
   onView,
   onSearch,
   onSettings,
+  queueOpen,
+  onQueue,
+  onMini,
 }: Props) {
   const state = status?.state ?? "stopped";
   const playing = state === "playing";
@@ -286,6 +292,12 @@ export function Toolbar({
           value={search}
           onChange={(e) => onSearch(e.target.value)}
         />
+        <button type="button" aria-label="Play queue" title="Play queue (Q)" aria-pressed={queueOpen} onClick={onQueue}>
+          Queue
+        </button>
+        <button type="button" aria-label="Mini-player" title="Mini-player (Ctrl+Shift+M)" onClick={onMini}>
+          Mini
+        </button>
         <button type="button" className="icon-btn" aria-label="Settings" title="Settings" onClick={onSettings}>
           <GearIcon />
         </button>

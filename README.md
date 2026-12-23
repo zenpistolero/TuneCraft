@@ -42,6 +42,7 @@ Reading your library is always safe. Writing is always explicit.
 | Library database | SQLite via rusqlite (FTS5) |
 | Cover art thumbnails | image (jpeg, png, bmp, gif, webp) |
 | Online covers (off by default) | MusicBrainz and the Cover Art Archive via ureq (HTTP, rustls) and strsim |
+| OS media controls | souvlaki (SMTC, Now Playing, MPRIS) |
 | Moved-file tracking | blake3 hash of the audio data |
 | Folder watching | notify |
 | UI | React + TypeScript + Vite |

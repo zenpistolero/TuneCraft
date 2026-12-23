@@ -131,6 +131,8 @@ pub struct TrackSource {
     delay_left: usize,
     eof: bool,
     finished: bool,
+    /// Linear ReplayGain multiplier (1.0 = unchanged).
+    gain: f32,
 }
 
 impl TrackSource {
@@ -192,6 +194,7 @@ impl TrackSource {
             delay_left,
             eof: false,
             finished: false,
+            gain: 1.0,
         })
     }
 
@@ -257,7 +260,17 @@ impl TrackSource {
             delay_left,
             eof: false,
             finished: false,
+            gain: 1.0,
         })
+    }
+
+    /// Sets the linear ReplayGain multiplier applied to every sample this track produces.
+    pub fn set_gain(&mut self, gain: f32) {
+        self.gain = if gain.is_finite() && gain >= 0.0 {
+            gain
+        } else {
+            1.0
+        };
     }
 
     /// Track length in seconds (without encoder delay and padding), when the file says.
@@ -277,7 +290,9 @@ impl TrackSource {
         while (dst.len() - start) / self.out_ch < min_frames && !self.finished {
             self.step(dst)?;
         }
-        Ok((dst.len() - start) / self.out_ch)
+        let added = (dst.len() - start) / self.out_ch;
+        super::replaygain::apply(&mut dst[start..], self.gain);
+        Ok(added)
     }
 
     /// Jumps to secs from the start of the track (sample-accurate; an FFmpeg track restarts

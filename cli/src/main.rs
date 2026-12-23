@@ -69,6 +69,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<QueueCmd>,
     },
+    /// ReplayGain: off, track, or album, with optional pre-amp in dB
+    Replaygain {
+        mode: String,
+        /// Pre-amp in dB (kept when omitted)
+        #[arg(long)]
+        preamp: Option<f32>,
+    },
     /// List files the last scan skipped or only partly read
     Problems {
         /// Keep only one reason (for example "DRM-protected")
@@ -229,6 +236,17 @@ struct PlayArgs {
 enum QueueCmd {
     /// Add tracks (a search) to the end of the queue
     Add(PlayArgs),
+    /// Insert tracks immediately after the current one
+    Next(PlayArgs),
+    /// Remove the track at this queue position (1-based)
+    Remove {
+        position: usize,
+    },
+    /// Move a track from one queue position to another (1-based)
+    Move {
+        from: usize,
+        to: usize,
+    },
     Clear,
 }
 
@@ -583,6 +601,55 @@ fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
             ok(api, "DELETE", "/v1/queue", None)?,
             Box::new(|_, o| writeln!(o, "cleared")),
         ),
+        Cmd::Queue {
+            cmd: Some(QueueCmd::Next(a)),
+        } => (
+            ok(api, "POST", "/v1/queue/next", Some(play_body(a, api)?))?,
+            Box::new(|v, o| writeln!(o, "playing next: {} track(s)", v["queued"])),
+        ),
+        Cmd::Queue {
+            cmd: Some(QueueCmd::Remove { position }),
+        } => {
+            let position = *position;
+            if position == 0 {
+                return Err("queue positions start at 1".into());
+            }
+            (
+                ok(api, "DELETE", &format!("/v1/queue/{}", position - 1), None)?,
+                Box::new(|_, o| writeln!(o, "removed")),
+            )
+        }
+        Cmd::Queue {
+            cmd: Some(QueueCmd::Move { from, to }),
+        } => {
+            let (from, to) = (*from, *to);
+            if from == 0 || to == 0 {
+                return Err("queue positions start at 1".into());
+            }
+            (
+                ok(
+                    api,
+                    "POST",
+                    "/v1/queue/move",
+                    Some(json!({ "from": from - 1, "to": to - 1 })),
+                )?,
+                Box::new(|_, o| writeln!(o, "moved")),
+            )
+        }
+        Cmd::Replaygain { mode, preamp } => {
+            if !["off", "track", "album"].contains(&mode.as_str()) {
+                return Err("replaygain is off, track or album".into());
+            }
+            let mut body = json!({ "mode": mode });
+            if let Some(p) = preamp {
+                body["preamp"] = json!(p);
+            }
+            let mode = mode.clone();
+            (
+                ok(api, "POST", "/v1/replaygain", Some(body))?,
+                Box::new(move |_, o| writeln!(o, "replaygain {mode}")),
+            )
+        }
         Cmd::Problems {
             reason,
             limit,
@@ -1314,6 +1381,18 @@ mod tests {
             vec![r#"POST /v1/play {"album":{"album":"Kind of Blue","albumArtist":"Miles Davis"}}"#]
         );
         assert_eq!(run_args(&["queue", "clear"]).0, vec!["DELETE /v1/queue "]);
+        assert_eq!(
+            run_args(&["queue", "remove", "2"]).0,
+            vec!["DELETE /v1/queue/1 "]
+        );
+        assert_eq!(
+            run_args(&["queue", "move", "1", "3"]).0,
+            vec![r#"POST /v1/queue/move {"from":0,"to":2}"#]
+        );
+        assert_eq!(
+            run_args(&["replaygain", "track", "--preamp", "1.5"]).0,
+            vec![r#"POST /v1/replaygain {"mode":"track","preamp":1.5}"#]
+        );
         assert_eq!(
             run_args(&["playlist", "create", "Hot", "--smart", r#"{"rules":[]}"#]).0,
             vec![r#"POST /v1/playlists {"name":"Hot","rules":{"rules":[]}}"#]

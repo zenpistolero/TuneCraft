@@ -6,7 +6,7 @@ import type { LibraryRoot, RelinkLogRow } from "./types";
 
 /** The Settings window. It will grow more tabs (see ROADMAP.md). */
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const [tab, setTab] = useState<"formats" | "library">("formats");
+  const [tab, setTab] = useState<"formats" | "library" | "playback">("formats");
   const { status, progress, error, setError, refresh, install } = useFfmpeg();
   const act = (cmd: string, args?: Record<string, unknown>) =>
     invoke(cmd, args).then(() => setError(null)).catch((e) => setError(String(e))).finally(refresh);
@@ -30,9 +30,14 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <button className={"tab" + (tab === "library" ? " active" : "")} onClick={() => setTab("library")}>
             Library
           </button>
+          <button className={"tab" + (tab === "playback" ? " active" : "")} onClick={() => setTab("playback")}>
+            Playback
+          </button>
         </div>
         {tab === "library" ? (
           <LibraryTab />
+        ) : tab === "playback" ? (
+          <PlaybackTab />
         ) : (
         <section>
           <h3>Extra formats (FFmpeg)</h3>
@@ -109,6 +114,57 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** ReplayGain mode and pre-amp. */
+function PlaybackTab() {
+  const [mode, setMode] = useState("off");
+  const [preamp, setPreamp] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    invoke<{ replaygain?: string; replaygainPreamp?: number }>("get_settings")
+      .then((s) => {
+        setMode(s.replaygain || "off");
+        setPreamp(s.replaygainPreamp ?? 0);
+      })
+      .catch((e) => setError(String(e)));
+  }, []);
+  const save = (nextMode: string, nextPre: number) => {
+    setMode(nextMode);
+    setPreamp(nextPre);
+    invoke("set_replaygain", { mode: nextMode, preamp: nextPre })
+      .then(() => setError(null))
+      .catch((e) => setError(String(e)));
+  };
+  return (
+    <section>
+      <h3>ReplayGain</h3>
+      <p className="muted">
+        ReplayGain evens out loudness using tags already in the files. Track uses each song's own gain; Album keeps
+        an album's relative loudness. Peak tags prevent clipping. Music files are never written.
+      </p>
+      <label>
+        Mode{" "}
+        <select value={mode} onChange={(e) => save(e.target.value, preamp)}>
+          <option value="off">Off</option>
+          <option value="track">Track</option>
+          <option value="album">Album</option>
+        </select>
+      </label>
+      <label className="check">
+        Pre-amp {preamp.toFixed(1)} dB
+        <input
+          type="range"
+          min={-15}
+          max={15}
+          step={0.5}
+          value={preamp}
+          onChange={(e) => save(mode, Number(e.target.value))}
+        />
+      </label>
+      {error && <p className="error">{error}</p>}
+    </section>
   );
 }
 

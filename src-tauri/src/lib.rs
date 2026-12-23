@@ -28,6 +28,7 @@ pub mod hash;
 pub mod import;
 pub mod library;
 pub(crate) mod magic;
+pub mod media;
 pub mod settings;
 pub mod stats;
 pub mod tags;
@@ -41,7 +42,9 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
-use audio::{Engine, PrevAction, Repeat, Status, previous_target};
+use audio::{
+    Engine, PrevAction, Repeat, ReplayGainConfig, ReplayGainMode, Status, previous_target,
+};
 use db::{AlbumRow, Db, PlaylistInfo, SmartRules, Source, TrackRow};
 use settings::Settings;
 use stats::{PlayTracker, Playing, StatEvent};
@@ -73,6 +76,9 @@ pub(crate) struct App {
     /// Shuffle and repeat are remembered even while the sound card is closed.
     shuffle: AtomicBool,
     repeat: AtomicU8,
+    replaygain: Mutex<ReplayGainConfig>,
+    /// OS media session (no-op when the platform has none).
+    media: Mutex<media::Session>,
     /// Library roots that were online the last time the watcher was started.
     watched_online: Mutex<Vec<String>>,
 }
@@ -88,8 +94,15 @@ impl api::server::Host for TauriHost {
 
 impl App {
     fn new(data_dir: PathBuf) -> Self {
+        let settings = Settings::load(&data_dir);
+        let shuffle = settings.shuffle;
+        let repeat = Repeat::parse(&settings.repeat).unwrap_or(Repeat::Off);
+        let replaygain = ReplayGainConfig {
+            mode: ReplayGainMode::parse(&settings.replaygain).unwrap_or(ReplayGainMode::Off),
+            preamp_db: settings.replaygain_preamp,
+        };
         App {
-            settings: Mutex::new(Settings::load(&data_dir)),
+            settings: Mutex::new(settings),
             data_dir,
             player: Mutex::new(None),
             scanning: AtomicBool::new(false),
@@ -103,8 +116,10 @@ impl App {
             ffmpeg_installing: AtomicBool::new(false),
             ffmpeg_cancel: AtomicBool::new(false),
             covers: Arc::new(coverart::CoverState::new()),
-            shuffle: AtomicBool::new(false),
-            repeat: AtomicU8::new(Repeat::Off as u8),
+            shuffle: AtomicBool::new(shuffle),
+            repeat: AtomicU8::new(repeat as u8),
+            replaygain: Mutex::new(replaygain),
+            media: Mutex::new(media::Session::noop()),
             watched_online: Mutex::new(Vec::new()),
         }
     }
@@ -126,11 +141,17 @@ impl App {
                 error: None,
                 shuffle: false,
                 repeat: Repeat::Off,
+                replaygain: "off".into(),
+                replaygain_preamp: 0.0,
             },
         };
         // The app remembers the modes before the engine exists, and is the source of truth.
         status.shuffle = self.shuffle.load(Ordering::Relaxed);
         status.repeat = Repeat::from_u8(self.repeat.load(Ordering::Relaxed));
+        if let Ok(cfg) = self.replaygain.lock() {
+            status.replaygain = cfg.mode.as_str().to_string();
+            status.replaygain_preamp = cfg.preamp_db;
+        }
         status
     }
 
@@ -167,7 +188,7 @@ impl App {
         {
             engine.set_shuffle(on);
         }
-        Ok(())
+        self.persist_playback_settings()
     }
 
     pub(crate) fn set_repeat(&self, mode: Repeat) -> Result<(), String> {
@@ -180,7 +201,58 @@ impl App {
         {
             engine.set_repeat(mode);
         }
-        Ok(())
+        self.persist_playback_settings()
+    }
+
+    pub(crate) fn set_replaygain(
+        &self,
+        mode: ReplayGainMode,
+        preamp_db: f32,
+    ) -> Result<(), String> {
+        let cfg = ReplayGainConfig {
+            mode,
+            preamp_db: preamp_db.clamp(-15.0, 15.0),
+        };
+        *self
+            .replaygain
+            .lock()
+            .map_err(|_| "replaygain lock poisoned")? = cfg;
+        if let Some(engine) = self
+            .player
+            .lock()
+            .map_err(|_| "player lock poisoned".to_string())?
+            .as_ref()
+        {
+            engine.set_replaygain(cfg);
+        }
+        self.persist_playback_settings()
+    }
+
+    fn persist_playback_settings(&self) -> Result<(), String> {
+        let mut settings = self.settings.lock().map_err(|_| "settings lock poisoned")?;
+        settings.shuffle = self.shuffle.load(Ordering::Relaxed);
+        settings.repeat = Repeat::from_u8(self.repeat.load(Ordering::Relaxed))
+            .as_str()
+            .to_string();
+        if let Ok(cfg) = self.replaygain.lock() {
+            settings.replaygain = cfg.mode.as_str().to_string();
+            settings.replaygain_preamp = cfg.preamp_db;
+        }
+        settings.save(&self.data_dir)
+    }
+
+    pub(crate) fn queue_paths(&self) -> Vec<String> {
+        self.player
+            .lock()
+            .ok()
+            .and_then(|p| p.as_ref().map(|e| e.queue()))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn publish_media(&self) {
+        if let Ok(session) = self.media.lock() {
+            session.publish(self);
+        }
     }
 
     /// Chooses the output device by name (None = system default), saves the choice and closes
@@ -219,6 +291,9 @@ impl App {
             let engine = Engine::open(Some(&chosen.device))?;
             engine.set_shuffle(self.shuffle.load(Ordering::Relaxed));
             engine.set_repeat(Repeat::from_u8(self.repeat.load(Ordering::Relaxed)));
+            if let Ok(cfg) = self.replaygain.lock() {
+                engine.set_replaygain(*cfg);
+            }
             *slot = Some(engine);
             if let Ok(mut notice) = self.audio_notice.lock() {
                 *notice = chosen.notice;
@@ -320,6 +395,7 @@ impl App {
             _ => return,
         };
         self.apply_stats(events);
+        self.publish_media();
     }
 
     /// The user is leaving the current track (next, or a new list): counts a skip if it is early.
@@ -1231,6 +1307,100 @@ fn set_repeat(app: State<App>, mode: String) -> Result<(), String> {
     app.set_repeat(Repeat::parse(&mode)?)
 }
 
+#[tauri::command]
+fn set_replaygain(app: State<App>, mode: String, preamp: Option<f32>) -> Result<(), String> {
+    let current = app.replaygain.lock().map(|c| c.preamp_db).unwrap_or(0.0);
+    app.set_replaygain(ReplayGainMode::parse(&mode)?, preamp.unwrap_or(current))
+}
+
+/// Queue in play order, with library metadata when the file is indexed.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueItem {
+    position: usize,
+    path: String,
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    duration_ms: Option<i64>,
+}
+
+#[tauri::command]
+fn queue_list(app: State<App>) -> Result<Vec<QueueItem>, String> {
+    let paths = app.queue_paths();
+    let db = app.db()?;
+    let rows = db.tracks_by_paths(&paths)?;
+    Ok(paths
+        .into_iter()
+        .zip(rows)
+        .enumerate()
+        .map(|(position, (path, row))| QueueItem {
+            position,
+            title: row.as_ref().and_then(|t| t.title.clone()),
+            artist: row.as_ref().and_then(|t| t.artist.clone()),
+            album: row.as_ref().and_then(|t| t.album.clone()),
+            duration_ms: row.as_ref().and_then(|t| t.duration_ms),
+            path,
+        })
+        .collect())
+}
+
+fn paths_from_list(paths: Vec<String>) -> Vec<PathBuf> {
+    paths.into_iter().map(PathBuf::from).collect()
+}
+
+#[tauri::command]
+fn queue_add(app: State<App>, paths: Vec<String>) -> Result<(), String> {
+    let list = paths_from_list(paths);
+    if list.is_empty() {
+        return Ok(());
+    }
+    if app.status().state == "stopped" {
+        app.note_user_skip();
+        app.with_engine(|e| e.play(list, 0.0))
+    } else {
+        app.with_engine(|e| e.enqueue(list))
+    }
+}
+
+#[tauri::command]
+fn queue_play_next(app: State<App>, paths: Vec<String>) -> Result<(), String> {
+    let list = paths_from_list(paths);
+    if list.is_empty() {
+        return Ok(());
+    }
+    if app.status().state == "stopped" {
+        app.note_user_skip();
+        app.with_engine(|e| e.play(list, 0.0))
+    } else {
+        app.with_engine(|e| e.play_next(list))
+    }
+}
+
+#[tauri::command]
+fn queue_remove(app: State<App>, position: usize) -> Result<(), String> {
+    app.with_engine(|e| e.remove_at(position))
+}
+
+#[tauri::command]
+fn queue_move(app: State<App>, from: usize, to: usize) -> Result<(), String> {
+    app.with_engine(|e| e.move_item(from, to))
+}
+
+#[tauri::command]
+fn queue_clear(app: State<App>) -> Result<(), String> {
+    if app.status().state == "stopped" {
+        return Ok(());
+    }
+    app.with_engine(|e| e.clear_upcoming())
+}
+
+#[tauri::command]
+fn queue_jump(app: State<App>, position: usize) -> Result<(), String> {
+    app.note_user_skip();
+    app.with_engine(|e| e.jump(position))
+}
+
 /// Builds and runs the Tauri application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -1248,6 +1418,18 @@ pub fn run() {
                 let app = app.state::<App>();
                 if let Ok(s) = app.settings.lock() {
                     ffmpeg::setup::apply(&s, &app.data_dir);
+                }
+            }
+            {
+                let handle = app.handle().clone();
+                let hwnd = app
+                    .get_webview_window("main")
+                    .as_ref()
+                    .and_then(media::window_hwnd);
+                let data_dir = handle.state::<App>().data_dir.clone();
+                let session = media::Session::start(handle.clone(), &data_dir, hwnd);
+                if let Ok(mut slot) = handle.state::<App>().media.lock() {
+                    *slot = session;
                 }
             }
             let handle = app.handle().clone();
@@ -1341,6 +1523,14 @@ pub fn run() {
             stop,
             set_shuffle,
             set_repeat,
+            set_replaygain,
+            queue_list,
+            queue_add,
+            queue_play_next,
+            queue_remove,
+            queue_move,
+            queue_clear,
+            queue_jump,
             seek,
             set_volume,
             status,
