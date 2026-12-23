@@ -260,6 +260,44 @@ pub fn definitions() -> Vec<Value> {
             obj(json!({"id": {"type": "integer"}}), &["id"]),
         ),
         tool(
+            "list_playlist_folders",
+            "List playlist folders (id, name, parentId, position).",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "create_playlist_folder",
+            "Create a playlist folder. parentId nests it under another folder; omit parentId for the root.",
+            obj(
+                json!({"name": {"type": "string"}, "parentId": {"type": ["integer", "null"]}}),
+                &["name"],
+            ),
+        ),
+        tool(
+            "update_playlist_folder",
+            "Rename a playlist folder and/or move it (parentId, or null for the root).",
+            obj(
+                json!({
+                    "id": {"type": "integer"},
+                    "name": {"type": "string"},
+                    "parentId": {"type": ["integer", "null"]}
+                }),
+                &["id"],
+            ),
+        ),
+        tool(
+            "delete_playlist_folder",
+            "Delete a playlist folder. Its playlists and subfolders move to the folder's parent (or the root); no playlists are deleted.",
+            obj(json!({"id": {"type": "integer"}}), &["id"]),
+        ),
+        tool(
+            "move_playlist",
+            "Move a playlist into a folder, or to the root when folderId is null.",
+            obj(
+                json!({"id": {"type": "integer"}, "folderId": {"type": ["integer", "null"]}}),
+                &["id", "folderId"],
+            ),
+        ),
+        tool(
             "list_output_devices",
             "List audio outputs, which one is selected and which one is playing. HDMI/display outputs are flagged.",
             obj(json!({}), &[]),
@@ -554,6 +592,39 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
             format!("/v1/playlists/{}", need_i64(args, "id")?),
             None,
         ),
+        "list_playlist_folders" => ("GET", "/v1/playlist-folders".into(), None),
+        "create_playlist_folder" => ("POST", "/v1/playlist-folders".into(), body()),
+        "update_playlist_folder" => {
+            let id = need_i64(args, "id")?;
+            let mut b = Map::new();
+            for k in ["name", "parentId"] {
+                if let Some(v) = args.get(k) {
+                    b.insert(k.into(), v.clone());
+                }
+            }
+            (
+                "PATCH",
+                format!("/v1/playlist-folders/{id}"),
+                Some(Value::Object(b)),
+            )
+        }
+        "delete_playlist_folder" => (
+            "DELETE",
+            format!("/v1/playlist-folders/{}", need_i64(args, "id")?),
+            None,
+        ),
+        "move_playlist" => {
+            let id = need_i64(args, "id")?;
+            let folder = args
+                .get("folderId")
+                .cloned()
+                .ok_or("folderId is required (a folder id, or null for the root)")?;
+            (
+                "PATCH",
+                format!("/v1/playlists/{id}"),
+                Some(json!({ "folderId": folder })),
+            )
+        }
         "list_output_devices" => ("GET", "/v1/devices".into(), None),
         "select_output_device" => ("POST", "/v1/devices/select".into(), body()),
         "list_library" => ("GET", "/v1/library".into(), None),
@@ -680,7 +751,7 @@ mod tests {
             let name = d["name"].as_str().unwrap();
             assert_eq!(d["inputSchema"]["type"], "object", "{name}");
             assert!(!d["description"].as_str().unwrap().is_empty());
-            let mut args = json!({"id": 1, "track": "current", "stars": 3, "slot": 1, "value": "x", "favorite": true, "planId": "p", "confirm": true, "position": 0, "from": 0, "to": 1, "mode": "off", "on": true, "volume": 0.5});
+            let mut args = json!({"id": 1, "track": "current", "stars": 3, "slot": 1, "value": "x", "favorite": true, "planId": "p", "confirm": true, "position": 0, "from": 0, "to": 1, "mode": "off", "on": true, "volume": 0.5, "folderId": 1, "parentId": 1});
             args["name"] = json!("n");
             assert!(plan(name, &args).is_ok(), "{name} has no plan");
         }

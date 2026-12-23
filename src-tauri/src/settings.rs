@@ -4,8 +4,16 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_theme() -> String {
+    "system".into()
+}
+
 /// What the app remembers between runs.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     /// Chosen audio output device name; `None` means the system default.
@@ -37,6 +45,43 @@ pub struct Settings {
     pub replaygain: String,
     /// Pre-amp in dB added on top of ReplayGain.
     pub replaygain_preamp: f32,
+    /// "system", "light" or "dark". Default follows the operating system.
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// Restore the window, view and paused queue on the next launch. On by default.
+    #[serde(default = "default_true")]
+    pub restore_session: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            audio_device: None,
+            library_folder: None,
+            library_folders: Vec::new(),
+            api_enabled: false,
+            api_port: 0,
+            ffmpeg_source: None,
+            ffmpeg_custom_path: None,
+            ffmpeg_dont_ask: false,
+            online_art: false,
+            shuffle: false,
+            repeat: String::new(),
+            replaygain: String::new(),
+            replaygain_preamp: 0.0,
+            theme: default_theme(),
+            restore_session: true,
+        }
+    }
+}
+
+/// "system", "light" or "dark". Anything else becomes "system".
+pub fn normalize_theme(theme: &str) -> String {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "light" => "light".into(),
+        "dark" => "dark".into(),
+        _ => "system".into(),
+    }
 }
 
 fn file(dir: &Path) -> PathBuf {
@@ -58,6 +103,7 @@ impl Settings {
         if s.replaygain.is_empty() {
             s.replaygain = "off".into();
         }
+        s.theme = normalize_theme(&s.theme);
         s
     }
 
@@ -130,6 +176,8 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(Settings::load(&dir), defaults);
+        assert!(defaults.restore_session);
+        assert_eq!(defaults.theme, "system");
         let s = Settings {
             audio_device: Some("Speakers".into()),
             library_folder: None,
@@ -144,6 +192,8 @@ mod tests {
             repeat: "all".into(),
             replaygain: "track".into(),
             replaygain_preamp: 1.5,
+            theme: "dark".into(),
+            restore_session: false,
         };
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), s);
@@ -163,6 +213,19 @@ mod tests {
         let s = Settings::load(&dir);
         assert_eq!(s.library_folders, vec!["/music/one".to_string()]);
         assert_eq!(s.library_folder.as_deref(), Some("/music/one"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn missing_theme_and_restore_use_defaults() {
+        let dir =
+            std::env::temp_dir().join(format!("tunecraft-settings-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.json"), r#"{"shuffle":true}"#).unwrap();
+        let s = Settings::load(&dir);
+        assert_eq!(s.theme, "system");
+        assert!(s.restore_session);
+        assert!(s.shuffle);
         std::fs::remove_dir_all(dir).ok();
     }
 }

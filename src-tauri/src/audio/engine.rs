@@ -100,6 +100,8 @@ impl Shared {
 
 enum Cmd {
     Play(Vec<PathBuf>, f64),
+    /// Restore a saved play-order queue at `index` / `start_secs`. Does not reshuffle.
+    Restore(Vec<PathBuf>, usize, f64),
     Enqueue(Vec<PathBuf>),
     PlayNext(Vec<PathBuf>),
     RemoveAt(usize),
@@ -193,6 +195,12 @@ impl Engine {
     pub fn play(&self, paths: Vec<PathBuf>, start_secs: f64) {
         self.shared.paused.store(false, Ordering::Relaxed);
         self.send(Cmd::Play(paths, start_secs));
+    }
+
+    /// Loads a saved queue at `index` and `start_secs`, paused. Never starts audible playback.
+    pub fn restore_paused(&self, paths: Vec<PathBuf>, index: usize, start_secs: f64) {
+        self.shared.paused.store(true, Ordering::Relaxed);
+        self.send(Cmd::Restore(paths, index, start_secs));
     }
 
     /// Adds files to the end of the queue (playback starts if it was idle).
@@ -385,6 +393,22 @@ fn worker_main(
                             pipeline.set_replaygain(*cfg);
                         }
                         pipeline.set_queue(paths, start);
+                        sync_queue(&mut ring, &pipeline);
+                        active = true;
+                    }
+                    Cmd::Restore(paths, index, start) => {
+                        ring.flush();
+                        ring.history.clear();
+                        ring.underrun_frames = 0;
+                        ring.error = None;
+                        ring.playing = true;
+                        ring.exhausted = false;
+                        pipeline.set_repeat(Repeat::from_u8(shared.repeat.load(Ordering::Relaxed)));
+                        pipeline.set_shuffle(shared.shuffle.load(Ordering::Relaxed));
+                        if let Ok(cfg) = shared.replaygain.lock() {
+                            pipeline.set_replaygain(*cfg);
+                        }
+                        pipeline.restore_queue(paths, index, start);
                         sync_queue(&mut ring, &pipeline);
                         active = true;
                     }

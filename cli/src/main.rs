@@ -121,6 +121,7 @@ enum Cmd {
         value: Vec<String>,
     },
     /// Playlists
+    #[command(alias = "playlists")]
     Playlist {
         #[command(subcommand)]
         cmd: PlaylistCmd,
@@ -286,6 +287,41 @@ enum PlaylistCmd {
     /// Import an M3U or M3U8 file as a new manual playlist
     Import {
         path: String,
+    },
+    /// List playlist folders
+    Folders,
+    /// Create a playlist folder
+    FolderCreate {
+        name: String,
+        /// Parent folder id (omit for the root)
+        #[arg(long)]
+        parent: Option<i64>,
+    },
+    /// Rename a playlist folder
+    FolderRename {
+        id: i64,
+        name: String,
+    },
+    /// Delete a playlist folder (playlists and subfolders move to its parent)
+    FolderDelete {
+        id: i64,
+    },
+    /// Move a folder under another folder, or to the root with --parent omitted and --root
+    FolderMove {
+        id: i64,
+        #[arg(long)]
+        parent: Option<i64>,
+        /// Move the folder to the root
+        #[arg(long)]
+        root: bool,
+    },
+    /// Move a playlist into a folder, or to the root with --root
+    Move {
+        playlist: String,
+        #[arg(long)]
+        folder: Option<i64>,
+        #[arg(long)]
+        root: bool,
     },
 }
 
@@ -1134,6 +1170,51 @@ fn playlist(
             "/v1/playlists/import",
             Some(json!({ "path": path })),
         )?,
+        PlaylistCmd::Folders => ok(api, "GET", "/v1/playlist-folders", None)?,
+        PlaylistCmd::FolderCreate { name, parent } => {
+            let mut b = json!({ "name": name });
+            if let Some(p) = parent {
+                b["parentId"] = json!(p);
+            }
+            ok(api, "POST", "/v1/playlist-folders", Some(b))?
+        }
+        PlaylistCmd::FolderRename { id, name } => ok(
+            api,
+            "PATCH",
+            &format!("/v1/playlist-folders/{id}"),
+            Some(json!({ "name": name })),
+        )?,
+        PlaylistCmd::FolderDelete { id } => {
+            ok(api, "DELETE", &format!("/v1/playlist-folders/{id}"), None)?
+        }
+        PlaylistCmd::FolderMove { id, parent, root } => {
+            let parent_id = if *root { Value::Null } else { json!(parent) };
+            if !*root && parent.is_none() {
+                return Err("give --parent <id> or --root".into());
+            }
+            ok(
+                api,
+                "PATCH",
+                &format!("/v1/playlist-folders/{id}"),
+                Some(json!({ "parentId": parent_id })),
+            )?
+        }
+        PlaylistCmd::Move {
+            playlist,
+            folder,
+            root,
+        } => {
+            if !*root && folder.is_none() {
+                return Err("give --folder <id> or --root".into());
+            }
+            let folder_id = if *root { Value::Null } else { json!(folder) };
+            ok(
+                api,
+                "PATCH",
+                &format!("/v1/playlists/{}", playlist_id(api, playlist)?),
+                Some(json!({ "folderId": folder_id })),
+            )?
+        }
     };
     if cli.json {
         return writeln!(out, "{reply}").map_err(w);
@@ -1143,14 +1224,36 @@ fn playlist(
             for p in reply["playlists"].as_array().into_iter().flatten() {
                 writeln!(
                     out,
-                    "{:>4}  {}{}  ({} tracks)",
+                    "{:>4}  {}{}  ({} tracks){}",
                     p["id"],
                     p["name"].as_str().unwrap_or("?"),
                     if p["smart"] == true { "  [smart]" } else { "" },
-                    p["tracks"]
+                    p["tracks"],
+                    p["folderId"]
+                        .as_i64()
+                        .map(|id| format!("  [folder {id}]"))
+                        .unwrap_or_default()
                 )
                 .map_err(w)?;
             }
+        }
+        PlaylistCmd::Folders => {
+            for f in reply["folders"].as_array().into_iter().flatten() {
+                writeln!(
+                    out,
+                    "{:>4}  {}{}",
+                    f["id"],
+                    f["name"].as_str().unwrap_or("?"),
+                    f["parentId"]
+                        .as_i64()
+                        .map(|id| format!("  (in {id})"))
+                        .unwrap_or_default()
+                )
+                .map_err(w)?;
+            }
+        }
+        PlaylistCmd::FolderCreate { .. } => {
+            writeln!(out, "created folder {}", reply["id"]).map_err(w)?
         }
         PlaylistCmd::Show { .. } => {
             writeln!(out, "{} track(s)", reply["total"]).map_err(w)?;

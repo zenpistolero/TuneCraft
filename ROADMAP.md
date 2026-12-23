@@ -19,11 +19,11 @@ Keep ratings, favorites, counts, custom fields and playlist membership when file
 
 ## Phase 1 — MVP alpha (4–6 weeks, Windows first)
 - Library (done: ratings (stars, half-star capable), favorite and 4 custom fields in the database that survive rescans, column chooser, multi-column sort; multiple folders, background scan, folder watching that rescans on add, change and remove, offline-drive tolerance, SQLite + FTS5, incremental rescan, virtualized songs table, device choice with fallback to a non-HDMI output, play and skip counts, import iTunes/Apple Music library XML (play counts, ratings, playlists) with a preview and confirm)
-- Views (done so far: Songs table, virtualized album grid with cover art from embedded pictures or cover/folder/front images, instant search, column browser (Genre / Artist / Album)): more cover file names, cover art for albums split across folders
+- Views (done: Songs table, virtualized album grid with cover art from embedded pictures or cover/folder/front images, instant search, column browser (Genre / Artist / Album), cover art for albums split across folders such as Disc 1 / Disc 2)
 - Playback (done: gapless, play queue with play next / add / remove / reorder, true shuffle, repeat, volume, output device choice, ReplayGain, media keys / system media controls, mini-player, playback keyboard shortcuts)
-- Playlists (done so far: manual playlists with add, remove, reorder and drag-and-drop, smart playlists with a rule builder (AND/OR, sort, limit), M3U8 export, M3U/M3U8 import): folders
+- Playlists (done: manual playlists with add, remove, reorder and drag-and-drop, smart playlists with a rule builder (AND/OR, sort, limit), M3U8 export, M3U/M3U8 import, collapsible folders)
 - Tagging (done: single and multi-track edit of title, artist, album artist, album, year, track, disc, genre and comment; embed, replace or remove JPEG/PNG cover art with an 8 MB cap; **plan → preview → confirm → undo** on every write, including skipped read-only, missing, unsupported and DRM files; UI, HTTP API, CLI and MCP)
-- Polish (done so far: playback keyboard shortcuts, ratings, play counts): light/dark theme, restore session
+- Polish (done: playback keyboard shortcuts, ratings, play counts, light/dark/system theme, restore session on relaunch with the queue paused)
 - Formats: MP3, FLAC, AAC/M4A, ALAC, Ogg Vorbis, Opus, WAV, AIFF
 
 ## Phase 2 — MVP beta (8–12 weeks total)
@@ -51,7 +51,7 @@ Goes on top of the Phase 3 organizer, renamer, duplicate finder and MusicBrainz 
 
 ## Agent control (built)
 One local API core (localhost HTTP + server-sent events, off by default, bearer token) that owns playback and library actions, with thin layers on top. See [docs/AGENT_CONTROL.md](docs/AGENT_CONTROL.md).
-- **MCP server:** done. `tunecraft mcp` exposes 44 tools (play, pause, next, queue, ReplayGain, search, rate, favorite, custom fields, playlists, devices, `fetch_art`, tag plan/apply/undo/history).
+- **MCP server:** done. `tunecraft mcp` exposes 49 tools (play, pause, next, queue, ReplayGain, search, rate, favorite, custom fields, playlists, playlist folders, devices, `fetch_art`, tag plan/apply/undo/history).
 - **`tunecraft` CLI:** done. Talks to the running app through the same API; `--json` for agents. `fetch-art` looks up album covers (one album, or the background search for albums that have none).
 - **OS media controls:** done. SMTC (System Media Transport Controls) on Windows, MPRIS (Media Player Remote Interfacing Specification) on Linux, Now Playing on macOS. Headless environments no-op.
 - The bring-your-own-key AI playlists and library assistant call the same actions, so they get the same preview and undo rules.

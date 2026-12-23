@@ -593,6 +593,48 @@ mod tests {
     }
 
     #[test]
+    fn playlist_folders_create_move_and_delete() {
+        let h = fixture("folders");
+        let (code, made) = call(&h, "POST", "/v1/playlist-folders", r#"{"name":"Road"}"#);
+        assert_eq!(code, 200, "{made}");
+        let fid = made["id"].as_i64().unwrap();
+        let (code, child) = call(
+            &h,
+            "POST",
+            "/v1/playlist-folders",
+            &format!(r#"{{"name":"Discs","parentId":{fid}}}"#),
+        );
+        assert_eq!(code, 200, "{child}");
+        let cid = child["id"].as_i64().unwrap();
+        let (_, pl) = call(&h, "POST", "/v1/playlists", r#"{"name":"Mix"}"#);
+        let pid = pl["id"].as_i64().unwrap();
+        assert_eq!(
+            call(
+                &h,
+                "PATCH",
+                &format!("/v1/playlists/{pid}"),
+                &format!(r#"{{"folderId":{cid}}}"#),
+            )
+            .0,
+            200
+        );
+        let (_, one) = call(&h, "GET", &format!("/v1/playlists/{pid}"), "");
+        assert_eq!(one["folderId"].as_i64(), Some(cid));
+        assert_eq!(
+            call(&h, "DELETE", &format!("/v1/playlist-folders/{cid}"), "").0,
+            200
+        );
+        let (_, one) = call(&h, "GET", &format!("/v1/playlists/{pid}"), "");
+        assert_eq!(
+            one["folderId"].as_i64(),
+            Some(fid),
+            "playlist moves to the parent folder"
+        );
+        let (_, folders) = call(&h, "GET", "/v1/playlist-folders", "");
+        assert_eq!(folders["folders"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
     fn selectors_and_idle_transport() {
         let h = fixture("select");
         let db = h.app().db().unwrap();

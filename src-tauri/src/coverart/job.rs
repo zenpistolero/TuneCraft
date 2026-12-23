@@ -166,7 +166,9 @@ pub fn pending_albums(
 ) -> Result<Vec<(JobAlbum, AlbumQuery)>, String> {
     let mut out = Vec::new();
     for a in db.albums_for_art_job(retry_none)? {
-        if art::has_folder_art(&[&a.first_path, &a.last_path]) {
+        let sources = db.album_art_sources(&a.album_artist, &a.album)?;
+        let paths: Vec<&str> = sources.iter().map(|s| s.path.as_str()).collect();
+        if art::has_folder_art(&paths) {
             continue;
         }
         let q = AlbumQuery {

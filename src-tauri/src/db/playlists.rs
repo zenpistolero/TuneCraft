@@ -74,6 +74,18 @@ pub struct PlaylistInfo {
     /// Manual playlist entries whose file is not in the library right now.
     pub missing: i64,
     pub rules: Option<SmartRules>,
+    /// Folder this playlist sits in; `None` is the root of the sidebar.
+    pub folder_id: Option<i64>,
+}
+
+/// A folder that groups playlists (and other folders) in the sidebar.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistFolder {
+    pub id: i64,
+    pub name: String,
+    pub parent_id: Option<i64>,
+    pub position: i64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -349,15 +361,15 @@ impl Db {
     pub fn list_playlists(&self) -> Result<Vec<PlaylistInfo>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name FROM playlists ORDER BY name COLLATE NOCASE, id")
+            .prepare("SELECT id, name, folder_id FROM playlists ORDER BY name COLLATE NOCASE, id")
             .map_err(es)?;
-        let basics: Vec<(i64, String)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        let basics: Vec<(i64, String, Option<i64>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .map_err(es)?
             .collect::<Result<_, _>>()
             .map_err(es)?;
         let mut out = Vec::new();
-        for (id, name) in basics {
+        for (id, name, folder_id) in basics {
             let rules = self.playlist_rules(id)?;
             let tracks = self.source_count(&Source::Playlist { id }).unwrap_or(0);
             let missing = if rules.is_none() {
@@ -380,9 +392,201 @@ impl Db {
                 tracks,
                 missing,
                 rules,
+                folder_id,
             });
         }
         Ok(out)
+    }
+
+    fn folder_exists(&self, id: i64) -> Result<bool, String> {
+        let n: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM playlist_folders WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(es)?;
+        Ok(n > 0)
+    }
+
+    fn folder_parent(&self, id: i64) -> Result<Option<i64>, String> {
+        self.conn
+            .query_row(
+                "SELECT parent_id FROM playlist_folders WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(es)?
+            .ok_or_else(|| "folder not found".into())
+    }
+
+    fn next_folder_position(&self, parent_id: Option<i64>) -> Result<i64, String> {
+        let n: i64 = match parent_id {
+            Some(pid) => self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_folders WHERE parent_id = ?1",
+                    [pid],
+                    |r| r.get(0),
+                )
+                .map_err(es)?,
+            None => self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_folders WHERE parent_id IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(es)?,
+        };
+        Ok(n)
+    }
+
+    fn would_cycle(&self, id: i64, new_parent: Option<i64>) -> Result<bool, String> {
+        let mut walk = new_parent;
+        while let Some(pid) = walk {
+            if pid == id {
+                return Ok(true);
+            }
+            walk = self.folder_parent(pid)?;
+        }
+        Ok(false)
+    }
+
+    /// All playlist folders, parents before children, then by position.
+    pub fn list_playlist_folders(&self) -> Result<Vec<PlaylistFolder>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, name, parent_id, position FROM playlist_folders
+                 ORDER BY parent_id IS NOT NULL, parent_id, position, id",
+            )
+            .map_err(es)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(PlaylistFolder {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    parent_id: r.get(2)?,
+                    position: r.get(3)?,
+                })
+            })
+            .map_err(es)?;
+        rows.collect::<Result<_, _>>().map_err(es)
+    }
+
+    /// Creates a folder. `parent_id` must exist when given. Returns the new id.
+    pub fn create_playlist_folder(
+        &self,
+        name: &str,
+        parent_id: Option<i64>,
+    ) -> Result<i64, String> {
+        let name = clean_name(name)?;
+        if let Some(pid) = parent_id
+            && !self.folder_exists(pid)?
+        {
+            return Err("folder not found".into());
+        }
+        let position = self.next_folder_position(parent_id)?;
+        self.conn
+            .execute(
+                "INSERT INTO playlist_folders (name, parent_id, position, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![name, parent_id, position, now_ms()],
+            )
+            .map_err(es)?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn rename_playlist_folder(&self, id: i64, name: &str) -> Result<(), String> {
+        let name = clean_name(name)?;
+        let n = self
+            .conn
+            .execute(
+                "UPDATE playlist_folders SET name = ?1 WHERE id = ?2",
+                params![name, id],
+            )
+            .map_err(es)?;
+        if n == 0 {
+            Err("folder not found".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Moves a folder under another folder, or to the root when `parent_id` is `None`.
+    pub fn move_playlist_folder(&self, id: i64, parent_id: Option<i64>) -> Result<(), String> {
+        if !self.folder_exists(id)? {
+            return Err("folder not found".into());
+        }
+        if let Some(pid) = parent_id {
+            if pid == id {
+                return Err("a folder cannot be moved into itself".into());
+            }
+            if !self.folder_exists(pid)? {
+                return Err("folder not found".into());
+            }
+            if self.would_cycle(id, parent_id)? {
+                return Err("a folder cannot be moved into one of its own subfolders".into());
+            }
+        }
+        let position = self.next_folder_position(parent_id)?;
+        self.conn
+            .execute(
+                "UPDATE playlist_folders SET parent_id = ?1, position = ?2 WHERE id = ?3",
+                params![parent_id, position, id],
+            )
+            .map_err(es)?;
+        Ok(())
+    }
+
+    /// Deletes a folder. Its playlists and subfolders move to the folder's parent (or the root)
+    /// so no playlists are lost.
+    pub fn delete_playlist_folder(&self, id: i64) -> Result<(), String> {
+        let parent = self.folder_parent(id)?;
+        let tx = self.conn.unchecked_transaction().map_err(es)?;
+        tx.execute(
+            "UPDATE playlists SET folder_id = ?1 WHERE folder_id = ?2",
+            params![parent, id],
+        )
+        .map_err(es)?;
+        tx.execute(
+            "UPDATE playlist_folders SET parent_id = ?1 WHERE parent_id = ?2",
+            params![parent, id],
+        )
+        .map_err(es)?;
+        let n = tx
+            .execute("DELETE FROM playlist_folders WHERE id = ?1", [id])
+            .map_err(es)?;
+        tx.commit().map_err(es)?;
+        if n == 0 {
+            Err("folder not found".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Puts a playlist in a folder, or at the root when `folder_id` is `None`.
+    pub fn set_playlist_folder(&self, id: i64, folder_id: Option<i64>) -> Result<(), String> {
+        if let Some(fid) = folder_id
+            && !self.folder_exists(fid)?
+        {
+            return Err("folder not found".into());
+        }
+        let n = self
+            .conn
+            .execute(
+                "UPDATE playlists SET folder_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![folder_id, now_ms(), id],
+            )
+            .map_err(es)?;
+        if n == 0 {
+            Err("playlist not found".into())
+        } else {
+            Ok(())
+        }
     }
 
     /// The SQL for a playlist as a source (see the source module).
@@ -917,5 +1121,113 @@ mod tests {
             "no library chosen yet"
         );
         std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn playlist_folders_nest_move_and_delete_without_losing_playlists() {
+        let db = library();
+        let mix = db.create_playlist("Mix", None).unwrap();
+        let jazz = db.create_playlist("Jazz", None).unwrap();
+        let road = db.create_playlist_folder("Road", None).unwrap();
+        let discs = db.create_playlist_folder("Discs", Some(road)).unwrap();
+        db.set_playlist_folder(mix, Some(road)).unwrap();
+        db.set_playlist_folder(jazz, Some(discs)).unwrap();
+
+        let folders = db.list_playlist_folders().unwrap();
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].name, "Road");
+        assert_eq!(folders[1].parent_id, Some(road));
+
+        let listed = db.list_playlists().unwrap();
+        assert_eq!(
+            listed.iter().find(|p| p.id == mix).unwrap().folder_id,
+            Some(road)
+        );
+        assert_eq!(
+            listed.iter().find(|p| p.id == jazz).unwrap().folder_id,
+            Some(discs)
+        );
+
+        db.rename_playlist_folder(road, "Trips").unwrap();
+        assert_eq!(db.list_playlist_folders().unwrap()[0].name, "Trips");
+
+        assert!(db.move_playlist_folder(road, Some(discs)).is_err());
+        db.move_playlist_folder(discs, None).unwrap();
+        assert_eq!(
+            db.list_playlist_folders()
+                .unwrap()
+                .into_iter()
+                .find(|f| f.id == discs)
+                .unwrap()
+                .parent_id,
+            None
+        );
+
+        db.delete_playlist_folder(discs).unwrap();
+        let listed = db.list_playlists().unwrap();
+        assert_eq!(listed.len(), 2, "playlists survive a folder delete");
+        assert_eq!(
+            listed.iter().find(|p| p.id == jazz).unwrap().folder_id,
+            None,
+            "a playlist in a deleted root folder returns to the root"
+        );
+
+        db.set_playlist_folder(mix, None).unwrap();
+        assert_eq!(
+            db.list_playlists()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.id == mix)
+                .unwrap()
+                .folder_id,
+            None
+        );
+        assert!(db.create_playlist_folder("  ", None).is_err());
+        assert!(db.set_playlist_folder(mix, Some(999)).is_err());
+    }
+
+    #[test]
+    fn deleting_a_parent_folder_reparents_children() {
+        let db = library();
+        let parent = db.create_playlist_folder("Parent", None).unwrap();
+        let child = db.create_playlist_folder("Child", Some(parent)).unwrap();
+        let pl = db.create_playlist("Keep", None).unwrap();
+        db.set_playlist_folder(pl, Some(child)).unwrap();
+        db.delete_playlist_folder(parent).unwrap();
+        let folders = db.list_playlist_folders().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].id, child);
+        assert_eq!(folders[0].parent_id, None);
+        assert_eq!(
+            db.list_playlists().unwrap()[0].folder_id,
+            Some(child),
+            "the playlist stays in the child folder"
+        );
+    }
+
+    #[test]
+    fn migration_10_adds_playlist_folders() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for sql in &crate::db::MIGRATIONS[..9] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 9i64).unwrap();
+        conn.execute(
+            "INSERT INTO playlists (name, created_at, updated_at) VALUES ('Old', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let db = Db::migrate(conn).unwrap();
+        let v: i64 = db
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 10);
+        let playlists = db.list_playlists().unwrap();
+        assert_eq!(playlists[0].name, "Old");
+        assert_eq!(playlists[0].folder_id, None);
+        let id = db.create_playlist_folder("New", None).unwrap();
+        db.set_playlist_folder(playlists[0].id, Some(id)).unwrap();
+        assert_eq!(db.list_playlists().unwrap()[0].folder_id, Some(id));
     }
 }
