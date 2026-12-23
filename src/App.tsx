@@ -9,6 +9,7 @@ import { AlbumGrid, forgetMissingThumbs } from "./AlbumGrid";
 import { ColumnBrowser, emptyBrowser, type BrowserSel } from "./ColumnBrowser";
 import { CoverBar, CoverFinder } from "./CoverArt";
 import { SmartEditor } from "./SmartEditor";
+import { TagEditor } from "./TagEditor";
 import { TrackTable } from "./TrackTable";
 import { FfmpegPrompt } from "./FfmpegPrompt";
 import { SettingsDialog } from "./SettingsDialog";
@@ -29,6 +30,7 @@ import type {
   Settings,
   SmartRules,
   Source,
+  Track,
 } from "./types";
 import { DRM_WMA, NEEDS_FFMPEG } from "./types";
 import "./App.css";
@@ -78,6 +80,7 @@ function App() {
   const lastPlaylist = useRef<number | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showProblems, setShowProblems] = useState(false);
+  const [editingTags, setEditingTags] = useState<Track[] | null>(null);
   const [problemCount, setProblemCount] = useState(0);
   // A play request that needs FFmpeg while it is off: the dialog offers to enable it, then replays it.
   const [ffmpegPrompt, setFfmpegPrompt] = useState<{ file: string | null; retry: [string, Record<string, unknown> | undefined] | null } | null>(null);
@@ -640,6 +643,15 @@ function App() {
               <span className="meta">{(view.albumArtist || "Unknown Artist") + (view.year ? " · " + view.year : "")}</span>
               <button onClick={() => run("source_play", { source: base, offset: 0 })}>▶ Play album</button>
               <button onClick={() => setFindingCover(true)}>Find cover online…</button>
+              <button
+                onClick={() =>
+                  invoke<Track[]>("source_page", { source: base, offset: 0, limit: 1000 })
+                    .then(setEditingTags)
+                    .catch(fail)
+                }
+              >
+                Edit tags…
+              </button>
             </div>
           )}
 
@@ -712,6 +724,7 @@ function App() {
               onAdd={addTo}
               onChanged={refreshPlaylists}
               onError={fail}
+              onEditTags={setEditingTags}
               onPlayNext={(paths) => run("queue_play_next", { paths })}
               onAddQueue={(paths) => run("queue_add", { paths })}
             />
@@ -755,6 +768,14 @@ function App() {
             </div>
           </div>
         </div>
+      )}
+      {editingTags && editingTags.length > 0 && (
+        <TagEditor
+          tracks={editingTags}
+          onClose={() => setEditingTags(null)}
+          onApplied={() => setReloadTick((n) => n + 1)}
+          onError={fail}
+        />
       )}
       {showProblems && <Problems onClose={() => setShowProblems(false)} />}
       {showSettings && (

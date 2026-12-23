@@ -146,6 +146,10 @@ fn route(app: &App, req: &Req) -> R {
             crate::coverart::cancel_cover_job(app);
             Ok(json!({ "ok": true, "cancelling": true }))
         }
+        ("POST", ["tags", "plan"]) => tags_plan(app, b),
+        ("POST", ["tags", "apply"]) => tags_apply(app, b),
+        ("POST", ["tags", "undo"]) => tags_undo(app, b),
+        ("GET", ["tags", "history"]) => tags_history(app, q),
         _ => Err(err(
             404,
             format!("no such endpoint: {} {}", req.method, req.path),
@@ -869,6 +873,39 @@ fn art_fetch(app: &App, b: &Value) -> R {
         )),
         _ => Err(err(400, "albumArtist and album are both required")),
     }
+}
+
+fn tags_plan(app: &App, b: &Value) -> R {
+    let req: crate::tags::PlanRequest =
+        serde_json::from_value(b.clone()).map_err(|e| err(400, format!("bad tag plan: {e}")))?;
+    let plan = crate::tags::plan(&app.db()?, &req)?;
+    serde_json::to_value(plan).map_err(ser)
+}
+
+fn tags_apply(app: &App, b: &Value) -> R {
+    let plan_id = b
+        .get("planId")
+        .or_else(|| b.get("plan_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| err(400, "planId is required"))?;
+    let confirm = b.get("confirm").and_then(Value::as_bool).unwrap_or(false);
+    let result = crate::tags::apply(&mut app.db()?, plan_id, confirm)?;
+    serde_json::to_value(result).map_err(ser)
+}
+
+fn tags_undo(app: &App, b: &Value) -> R {
+    let batch = b
+        .get("batchId")
+        .or_else(|| b.get("batch_id"))
+        .and_then(Value::as_str);
+    let result = crate::tags::undo(&mut app.db()?, batch)?;
+    serde_json::to_value(result).map_err(ser)
+}
+
+fn tags_history(app: &App, q: &HashMap<String, String>) -> R {
+    let limit = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(50);
+    let rows = crate::tags::history(&app.db()?, limit)?;
+    Ok(json!({ "batches": rows }))
 }
 
 fn art_err(msg: String) -> ApiErr {

@@ -22,7 +22,7 @@ Keep ratings, favorites, counts, custom fields and playlist membership when file
 - Views (done so far: Songs table, virtualized album grid with cover art from embedded pictures or cover/folder/front images, instant search, column browser (Genre / Artist / Album)): more cover file names, cover art for albums split across folders
 - Playback (done: gapless, play queue with play next / add / remove / reorder, true shuffle, repeat, volume, output device choice, ReplayGain, media keys / system media controls, mini-player, playback keyboard shortcuts)
 - Playlists (done so far: manual playlists with add, remove, reorder and drag-and-drop, smart playlists with a rule builder (AND/OR, sort, limit), M3U8 export, M3U/M3U8 import): folders
-- Tagging: single and multi-track edit, cover art, **plan → preview → confirm → undo** on every write
+- Tagging (done: single and multi-track edit of title, artist, album artist, album, year, track, disc, genre and comment; embed, replace or remove JPEG/PNG cover art with an 8 MB cap; **plan → preview → confirm → undo** on every write, including skipped read-only, missing, unsupported and DRM files; UI, HTTP API, CLI and MCP)
 - Polish (done so far: playback keyboard shortcuts, ratings, play counts): light/dark theme, restore session
 - Formats: MP3, FLAC, AAC/M4A, ALAC, Ogg Vorbis, Opus, WAV, AIFF
 
@@ -51,7 +51,7 @@ Goes on top of the Phase 3 organizer, renamer, duplicate finder and MusicBrainz 
 
 ## Agent control (built)
 One local API core (localhost HTTP + server-sent events, off by default, bearer token) that owns playback and library actions, with thin layers on top. See [docs/AGENT_CONTROL.md](docs/AGENT_CONTROL.md).
-- **MCP server:** done. `tunecraft mcp` exposes 27 tools (play, pause, next, queue, search, rate, favorite, custom fields, playlists, devices, `fetch_art`).
+- **MCP server:** done. `tunecraft mcp` exposes 44 tools (play, pause, next, queue, ReplayGain, search, rate, favorite, custom fields, playlists, devices, `fetch_art`, tag plan/apply/undo/history).
 - **`tunecraft` CLI:** done. Talks to the running app through the same API; `--json` for agents. `fetch-art` looks up album covers (one album, or the background search for albums that have none).
 - **OS media controls:** done. SMTC (System Media Transport Controls) on Windows, MPRIS (Media Player Remote Interfacing Specification) on Linux, Now Playing on macOS. Headless environments no-op.
 - The bring-your-own-key AI playlists and library assistant call the same actions, so they get the same preview and undo rules.

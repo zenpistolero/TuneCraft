@@ -318,6 +318,40 @@ pub fn definitions() -> Vec<Value> {
             ),
         ),
         tool(
+            "plan_tags",
+            "Preview tag and cover-art edits. Nothing is written. Give ids or paths, plus changes (omit a field to leave it unchanged; null clears it) and optional cover {path} or {remove:true}. Returns a plan id and a per-track before/after diff. Apply only with apply_tags and confirm:true.",
+            obj(
+                json!({
+                    "ids": {"type": "array", "items": {"type": "integer"}},
+                    "paths": {"type": "array", "items": {"type": "string"}},
+                    "changes": {"type": "object", "description": "title, artist, albumArtist, album, year, trackNumber, discNumber, genre, comment. Omit to leave unchanged; null clears."},
+                    "cover": {"type": "object", "properties": {"path": {"type": "string"}, "remove": {"type": "boolean"}}},
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "apply_tags",
+            "Write a previously previewed tag plan. Requires planId from plan_tags and confirm:true. Refuses otherwise. Journals prior tags and covers so undo_tags can reverse the batch.",
+            obj(
+                json!({
+                    "planId": {"type": "string"},
+                    "confirm": {"type": "boolean", "description": "Must be true to write files"},
+                }),
+                &["planId", "confirm"],
+            ),
+        ),
+        tool(
+            "undo_tags",
+            "Undo an applied tag-edit batch, restoring prior tags and embedded covers and re-syncing the database. Omit batchId to undo the latest applied batch.",
+            obj(json!({"batchId": {"type": "string"}}), &[]),
+        ),
+        tool(
+            "tag_history",
+            "Recent tag-edit batches (applied or undone), newest first.",
+            obj(json!({"limit": {"type": "integer"}}), &[]),
+        ),
+        tool(
             "fetch_art",
             "Look up album cover art online (MusicBrainz and the Cover Art Archive). With albumArtist and album, fetches that one album now. With missing: true, starts the background search for every album that has no cover (retryNone also searches again where an earlier search found nothing). With cancel: true, stops that search after the current album. With no arguments, returns progress and how many covers are saved. Refused while Online covers is off in the app; this tool does not turn that on. Music files are never written (images stay in the app data folder). Local art still wins for display. MusicBrainz is limited to about one request per second.",
             obj(
@@ -528,6 +562,17 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
         "scan_library" => ("POST", "/v1/library/scan".into(), body()),
         "import_playlist" => ("POST", "/v1/playlists/import".into(), body()),
         "import_itunes" => ("POST", "/v1/library/itunes".into(), body()),
+        "plan_tags" => ("POST", "/v1/tags/plan".into(), body()),
+        "apply_tags" => ("POST", "/v1/tags/apply".into(), body()),
+        "undo_tags" => ("POST", "/v1/tags/undo".into(), body()),
+        "tag_history" => (
+            "GET",
+            format!(
+                "/v1/tags/history{}",
+                query(&[("limit", num_s(args, "limit"))])
+            ),
+            None,
+        ),
         "fetch_art" => {
             if args.get("cancel").and_then(Value::as_bool).unwrap_or(false) {
                 ("POST", "/v1/art/cancel".into(), None)
@@ -635,7 +680,7 @@ mod tests {
             let name = d["name"].as_str().unwrap();
             assert_eq!(d["inputSchema"]["type"], "object", "{name}");
             assert!(!d["description"].as_str().unwrap().is_empty());
-            let mut args = json!({"id": 1, "track": "current", "stars": 3, "slot": 1, "value": "x", "favorite": true, "position": 0, "from": 0, "to": 1, "mode": "off", "on": true, "volume": 0.5});
+            let mut args = json!({"id": 1, "track": "current", "stars": 3, "slot": 1, "value": "x", "favorite": true, "planId": "p", "confirm": true, "position": 0, "from": 0, "to": 1, "mode": "off", "on": true, "volume": 0.5});
             args["name"] = json!("n");
             assert!(plan(name, &args).is_ok(), "{name} has no plan");
         }

@@ -63,6 +63,31 @@ pub fn root_online(root: &Path) -> bool {
     root.is_dir() && std::fs::read_dir(root).is_ok()
 }
 
+/// Modified time (ms since the epoch) and size, matching the scanner.
+pub fn stamp(path: &Path) -> Result<(i64, i64), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+    Ok((mtime, meta.len() as i64))
+}
+
+/// Re-reads one file the same way a scan does, so the database stays in step after a tag write.
+pub fn reread_track(path: &Path) -> Result<crate::db::Track, String> {
+    let (mtime, size) = stamp(path)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let outcome = read::read_file(&path.to_string_lossy(), mtime, size, &ext);
+    outcome
+        .track
+        .ok_or_else(|| format!("{}: could not re-read tags", path.display()))
+}
+
 /// True when `path` is inside `root` (or is `root` itself).
 pub fn path_under(path: &str, root: &str) -> bool {
     let path = Path::new(path);

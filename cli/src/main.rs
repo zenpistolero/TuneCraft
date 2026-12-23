@@ -169,6 +169,34 @@ enum Cmd {
         #[arg(long)]
         apply: bool,
     },
+    /// Plan, apply or undo tag and cover-art edits (preview first; apply needs --confirm)
+    Tags {
+        #[command(subcommand)]
+        cmd: TagsCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum TagsCmd {
+    /// Build a preview. Pass the plan as JSON, @file.json, or - for stdin
+    Plan {
+        /// Plan JSON, @file.json, or - for stdin
+        request: String,
+    },
+    /// Write a previously previewed plan. Requires --confirm
+    Apply {
+        plan_id: String,
+        /// Write the files (without this flag the command refuses)
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Undo an applied batch (the latest applied batch if no id is given)
+    Undo { batch_id: Option<String> },
+    /// Recent applied and undone batches
+    History {
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -856,6 +884,76 @@ fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
             }
             return human(&reply, out).map_err(w);
         }
+        Cmd::Tags { cmd } => {
+            let (reply, human): (Value, Human) = match cmd {
+                TagsCmd::Plan { request } => (
+                    ok(
+                        api,
+                        "POST",
+                        "/v1/tags/plan",
+                        Some(json_arg(request, "plan")?),
+                    )?,
+                    Box::new(print_tag_plan),
+                ),
+                TagsCmd::Apply { plan_id, confirm } => {
+                    if !confirm {
+                        return Err("refusing to write tags without --confirm (preview with tags plan first)".into());
+                    }
+                    (
+                        ok(
+                            api,
+                            "POST",
+                            "/v1/tags/apply",
+                            Some(json!({ "planId": plan_id, "confirm": true })),
+                        )?,
+                        Box::new(|v, o| {
+                            writeln!(
+                                o,
+                                "{} (batch {})",
+                                v["summary"].as_str().unwrap_or("ok"),
+                                v["batchId"].as_str().unwrap_or("-")
+                            )
+                        }),
+                    )
+                }
+                TagsCmd::Undo { batch_id } => (
+                    ok(
+                        api,
+                        "POST",
+                        "/v1/tags/undo",
+                        Some(json!({ "batchId": batch_id })),
+                    )?,
+                    Box::new(|v, o| {
+                        writeln!(
+                            o,
+                            "Restored {} track(s) from batch {}",
+                            v["restored"],
+                            v["batchId"].as_str().unwrap_or("?")
+                        )
+                    }),
+                ),
+                TagsCmd::History { limit } => (
+                    ok(api, "GET", &format!("/v1/tags/history?limit={limit}"), None)?,
+                    Box::new(|v, o| {
+                        for b in v["batches"].as_array().into_iter().flatten() {
+                            writeln!(
+                                o,
+                                "{}  {}  {}  {}",
+                                b["id"].as_str().unwrap_or("?"),
+                                b["status"].as_str().unwrap_or("?"),
+                                b["trackCount"],
+                                b["summary"].as_str().unwrap_or("")
+                            )?;
+                        }
+                        Ok(())
+                    }),
+                ),
+            };
+            if json_out {
+                return writeln!(out, "{reply}").map_err(w);
+            }
+            return human(&reply, out).map_err(w);
+        }
         Cmd::Events | Cmd::Mcp => return Err("handled elsewhere".into()),
     };
     if json_out {
@@ -863,6 +961,41 @@ fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
     } else {
         human(&reply, out).map_err(w)
     }
+}
+
+fn print_tag_plan(v: &Value, o: &mut dyn Write) -> std::io::Result<()> {
+    writeln!(
+        o,
+        "Plan {}: {} writable, {} skipped. Nothing has been written.",
+        v["id"].as_str().unwrap_or("?"),
+        v["writable"],
+        v["skipped"]
+    )?;
+    for t in v["tracks"].as_array().into_iter().flatten() {
+        writeln!(
+            o,
+            "  {}  {}  {}",
+            t["action"].as_str().unwrap_or("?"),
+            t["path"].as_str().unwrap_or("?"),
+            t["skipReason"].as_str().unwrap_or("")
+        )?;
+        if t["action"] == "write" {
+            writeln!(
+                o,
+                "    title {:?} -> {:?}  artist {:?} -> {:?}",
+                t["before"]["title"],
+                t["after"]["title"],
+                t["before"]["artist"],
+                t["after"]["artist"]
+            )?;
+        }
+    }
+    writeln!(
+        o,
+        "Apply with: tunecraft tags apply {} --confirm",
+        v["id"].as_str().unwrap_or("PLAN_ID")
+    )?;
+    Ok(())
 }
 
 fn print_fetch(v: &Value, o: &mut dyn Write) -> std::io::Result<()> {
@@ -1291,6 +1424,25 @@ mod tests {
         );
         assert_eq!(run_args(&["fetch-art"]).0, vec!["GET /v1/art "]);
         assert!(run_args(&["--json", "fetch-art"]).1.starts_with('{'));
+        let plan_call = &run_args(&["tags", "plan", r#"{"ids":[1],"changes":{"title":"X"}}"#]).0[0];
+        assert!(plan_call.starts_with("POST /v1/tags/plan "), "{plan_call}");
+        let plan_body: Value =
+            serde_json::from_str(plan_call.strip_prefix("POST /v1/tags/plan ").unwrap()).unwrap();
+        assert_eq!(plan_body["ids"], json!([1]));
+        assert_eq!(plan_body["changes"]["title"], "X");
+        let apply_call = &run_args(&["tags", "apply", "abc", "--confirm"]).0[0];
+        let apply_body: Value =
+            serde_json::from_str(apply_call.strip_prefix("POST /v1/tags/apply ").unwrap()).unwrap();
+        assert_eq!(apply_body, json!({"planId": "abc", "confirm": true}));
+        assert!(Cli::try_parse_from(["tunecraft", "tags", "apply", "abc"]).is_ok());
+        let undo_call = &run_args(&["tags", "undo"]).0[0];
+        let undo_body: Value =
+            serde_json::from_str(undo_call.strip_prefix("POST /v1/tags/undo ").unwrap()).unwrap();
+        assert_eq!(undo_body, json!({"batchId": null}));
+        assert_eq!(
+            run_args(&["tags", "history"]).0,
+            vec!["GET /v1/tags/history?limit=50 "]
+        );
     }
 
     #[test]
