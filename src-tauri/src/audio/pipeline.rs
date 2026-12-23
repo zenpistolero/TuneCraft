@@ -147,6 +147,24 @@ impl Pipeline {
         }
     }
 
+    /// Restores a saved play-order queue without permuting it again. Playback starts at
+    /// `index` and `start_secs` into that track. Shuffle stays as it was so a later toggle
+    /// still works; the saved order is treated as the current play order.
+    pub fn restore_queue(&mut self, paths: Vec<PathBuf>, index: usize, start_secs: f64) {
+        let (shuffle, repeat) = (self.shuffle, self.repeat);
+        self.clear();
+        self.shuffle = shuffle;
+        self.repeat = repeat;
+        self.paths = paths;
+        self.order = (0..self.paths.len()).collect();
+        if self.order.is_empty() {
+            return;
+        }
+        self.next_pos = index.min(self.order.len() - 1);
+        self.first_start_secs = start_secs.max(0.0);
+        self.pending_start = true;
+    }
+
     /// Adds files to the end of the queue. With shuffle on, the not-yet-playing tracks
     /// (including these) are permuted again.
     pub fn append(&mut self, paths: Vec<PathBuf>) {
@@ -527,7 +545,7 @@ impl Pipeline {
             let t0 = Instant::now();
             let start_at = if self.pending_start {
                 self.pending_start = false;
-                if pos == 0 { self.first_start_secs } else { 0.0 }
+                self.first_start_secs
             } else {
                 0.0
             };
@@ -869,6 +887,22 @@ mod tests {
         assert_eq!(starts.len(), 1);
         assert_eq!((starts[0].0, starts[0].1.clone()), (1, b));
         assert_eq!(p.queue_len(), 2);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn restore_queue_starts_paused_order_at_the_saved_track() {
+        let dir = temp_dir("restore");
+        let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+        write_wav(&a, 44100, 2, &sine(440.0, 44100, 0, 800));
+        write_wav(&b, 44100, 2, &sine(880.0, 44100, 0, 800));
+        let mut p = Pipeline::new(44100, 2);
+        p.set_shuffle(true);
+        p.restore_queue(vec![a.clone(), b.clone()], 1, 0.0);
+        let starts = starts_of(&mut p, 1);
+        assert_eq!(starts.len(), 1);
+        assert_eq!((starts[0].0, starts[0].1.clone()), (1, b.clone()));
+        assert_eq!(p.play_paths(), vec![a, b]);
         assert!(p.jump(9).is_err());
         std::fs::remove_dir_all(dir).ok();
     }

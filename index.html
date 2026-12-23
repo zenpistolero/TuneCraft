@@ -4,6 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>TuneCraft</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("tc.theme") || "system";
+          if (t !== "light" && t !== "dark") t = "system";
+          document.documentElement.setAttribute("data-theme", t);
+        } catch (e) {
+          document.documentElement.setAttribute("data-theme", "system");
+        }
+      })();
+    </script>
   </head>
 
   <body>

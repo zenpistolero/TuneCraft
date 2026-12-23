@@ -113,6 +113,15 @@ fn route(app: &App, req: &Req) -> R {
         ("GET", ["playlists"]) => Ok(json!({ "playlists": app.db()?.list_playlists()? })),
         ("POST", ["playlists"]) => playlist_create(app, b),
         ("POST", ["playlists", "import"]) => playlist_import(app, b),
+        ("GET", ["playlist-folders"]) => {
+            Ok(json!({ "folders": app.db()?.list_playlist_folders()? }))
+        }
+        ("POST", ["playlist-folders"]) => playlist_folder_create(app, b),
+        ("POST" | "PATCH", ["playlist-folders", id]) => playlist_folder_edit(app, id, b),
+        ("DELETE", ["playlist-folders", id]) => {
+            app.db()?.delete_playlist_folder(num(id)?)?;
+            ok()
+        }
         ("GET", ["playlists", id]) => playlist_get(app, id),
         ("POST" | "PATCH", ["playlists", id]) => playlist_edit(app, id, b),
         ("DELETE", ["playlists", id]) => {
@@ -778,10 +787,58 @@ fn playlist_create(app: &App, b: &Value) -> R {
         Some(r) => Some(parse_rules(r)?),
     };
     let id = db.create_playlist(name, rules.as_ref())?;
+    if let Some(folder) = folder_id_arg(b)? {
+        db.set_playlist_folder(id, folder)?;
+    }
     if rules.is_none() && has_selector(b) {
         db.playlist_add(id, &selector_paths(&db, b)?)?;
     }
     Ok(json!({ "ok": true, "id": id }))
+}
+
+fn folder_id_arg(b: &Value) -> Result<Option<Option<i64>>, ApiErr> {
+    match b.get("folderId").or_else(|| b.get("folder_id")) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(v) => v
+            .as_i64()
+            .map(|id| Some(Some(id)))
+            .ok_or_else(|| err(400, "folderId must be a number or null")),
+    }
+}
+
+fn parent_id_arg(b: &Value) -> Result<Option<Option<i64>>, ApiErr> {
+    match b.get("parentId").or_else(|| b.get("parent_id")) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(v) => v
+            .as_i64()
+            .map(|id| Some(Some(id)))
+            .ok_or_else(|| err(400, "parentId must be a number or null")),
+    }
+}
+
+fn playlist_folder_create(app: &App, b: &Value) -> R {
+    let name = b
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|n| !n.trim().is_empty())
+        .ok_or_else(|| err(400, "name is required"))?;
+    let parent = parent_id_arg(b)?.flatten();
+    let id = app.db()?.create_playlist_folder(name, parent)?;
+    Ok(json!({ "ok": true, "id": id }))
+}
+
+fn playlist_folder_edit(app: &App, id: &str, b: &Value) -> R {
+    let id = num(id)?;
+    let db = app.db()?;
+    if let Some(name) = b.get("name").and_then(Value::as_str) {
+        db.rename_playlist_folder(id, name)?;
+    }
+    if let Some(parent) = parent_id_arg(b)? {
+        db.move_playlist_folder(id, parent)?;
+    }
+    ok()
 }
 
 fn playlist_get(app: &App, id: &str) -> R {
@@ -802,6 +859,9 @@ fn playlist_edit(app: &App, id: &str, b: &Value) -> R {
     }
     if let Some(r) = b.get("rules").filter(|r| !r.is_null()) {
         db.set_playlist_rules(id, &parse_rules(r)?)?;
+    }
+    if let Some(folder) = folder_id_arg(b)? {
+        db.set_playlist_folder(id, folder)?;
     }
     ok()
 }

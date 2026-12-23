@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ProgressLine, mb, useFfmpeg } from "./ffmpeg";
-import type { LibraryRoot, RelinkLogRow } from "./types";
+import type { LibraryRoot, RelinkLogRow, Settings } from "./types";
+import { applyTheme, normalizeTheme, type Theme } from "./theme";
 
 /** The Settings window. It will grow more tabs (see ROADMAP.md). */
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const [tab, setTab] = useState<"formats" | "library" | "playback">("formats");
+  const [tab, setTab] = useState<"formats" | "library" | "playback" | "appearance">("formats");
   const { status, progress, error, setError, refresh, install } = useFfmpeg();
   const act = (cmd: string, args?: Record<string, unknown>) =>
     invoke(cmd, args).then(() => setError(null)).catch((e) => setError(String(e))).finally(refresh);
@@ -33,11 +34,16 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <button className={"tab" + (tab === "playback" ? " active" : "")} onClick={() => setTab("playback")}>
             Playback
           </button>
+          <button className={"tab" + (tab === "appearance" ? " active" : "")} onClick={() => setTab("appearance")}>
+            Appearance
+          </button>
         </div>
         {tab === "library" ? (
           <LibraryTab />
         ) : tab === "playback" ? (
           <PlaybackTab />
+        ) : tab === "appearance" ? (
+          <AppearanceTab />
         ) : (
         <section>
           <h3>Extra formats (FFmpeg)</h3>
@@ -114,6 +120,58 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** Theme and session restore. */
+function AppearanceTab() {
+  const [theme, setTheme] = useState<Theme>("system");
+  const [restore, setRestore] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    invoke<Settings>("get_settings")
+      .then((s) => {
+        setTheme(normalizeTheme(s.theme));
+        setRestore(s.restoreSession !== false);
+      })
+      .catch((e) => setError(String(e)));
+  }, []);
+  const saveTheme = (next: Theme) => {
+    setTheme(next);
+    applyTheme(next);
+    invoke("set_theme", { theme: next })
+      .then(() => setError(null))
+      .catch((e) => setError(String(e)));
+  };
+  const saveRestore = (on: boolean) => {
+    setRestore(on);
+    invoke("set_restore_session", { enabled: on })
+      .then(() => setError(null))
+      .catch((e) => setError(String(e)));
+  };
+  return (
+    <section>
+      <h3>Theme</h3>
+      <p className="muted">Light, dark, or follow the operating system. The choice is remembered.</p>
+      <label>
+        Theme{" "}
+        <select className="theme-select" value={theme} onChange={(e) => saveTheme(normalizeTheme(e.target.value))}>
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+      <h3>Session</h3>
+      <p className="muted">
+        When this is on, TuneCraft restores the window, the last view, and the last queue paused. Playback never
+        starts on its own.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={restore} onChange={(e) => saveRestore(e.target.checked)} />
+        Restore session on launch
+      </label>
+      {error && <p className="error">{error}</p>}
+    </section>
   );
 }
 

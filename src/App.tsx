@@ -17,6 +17,8 @@ import { Problems } from "./Problems";
 import { Toolbar, type LibraryView } from "./Toolbar";
 import { QueuePanel } from "./QueuePanel";
 import { MiniPlayer } from "./MiniPlayer";
+import { PlaylistTree } from "./PlaylistTree";
+import { applyTheme, normalizeTheme, type Theme } from "./theme";
 import type {
   AlbumRow,
   AppInfo,
@@ -24,13 +26,17 @@ import type {
   ItunesPreview,
   M3uImport,
   PlayerStatus,
+  PlaylistFolder,
   PlaylistInfo,
   ScanProgress,
   ScanSummary,
+  SessionState,
   Settings,
   SmartRules,
+  SortKey,
   Source,
   Track,
+  UiSession,
 } from "./types";
 import { DRM_WMA, NEEDS_FFMPEG } from "./types";
 import "./App.css";
@@ -50,7 +56,8 @@ const ALBUM_SORTS: [string, string][] = [
 ];
 
 function App() {
-  const [settings, setSettings] = useState<Settings>({ audioDevice: null, libraryFolder: null, libraryFolders: [], onlineArt: false });
+  const [settings, setSettings] = useState<Settings>({ audioDevice: null, libraryFolder: null, libraryFolders: [], onlineArt: false, theme: "system", restoreSession: true });
+  const [theme, setTheme] = useState<Theme>(() => normalizeTheme(localStorage.getItem("tc.theme")));
   const [queueOpen, setQueueOpen] = useState(() => localStorage.getItem("tc.queue") === "1");
   const [mini, setMini] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
@@ -66,6 +73,8 @@ function App() {
   const [view, setView] = useState<View>({ kind: "songs" });
   const [albumSort, setAlbumSort] = useState(() => localStorage.getItem("tc.albumSort") ?? "artist");
   const [playlists, setPlaylists] = useState<PlaylistInfo[]>([]);
+  const [playlistFolders, setPlaylistFolders] = useState<PlaylistFolder[]>([]);
+  const [sessionTick, setSessionTick] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -102,7 +111,15 @@ function App() {
     invoke(cmd, args)
       .then(() => setError(null))
       .catch((e) => (String(e).includes(NEEDS_FFMPEG) ? askFfmpeg(String(e), [cmd, args]) : fail(e)));
-  const refreshPlaylists = () => invoke<PlaylistInfo[]>("playlists").then(setPlaylists).catch(fail);
+  const refreshPlaylists = () => {
+    invoke<PlaylistInfo[]>("playlists").then(setPlaylists).catch(fail);
+    invoke<PlaylistFolder[]>("playlist_folders").then(setPlaylistFolders).catch(fail);
+  };
+  const changeTheme = (next: Theme) => {
+    setTheme(next);
+    applyTheme(next);
+    invoke<Settings>("set_theme", { theme: next }).then(setSettings).catch(fail);
+  };
 
   useEffect(() => localStorage.setItem("tc.albumSort", albumSort), [albumSort]);
   useEffect(() => localStorage.setItem("tc.queue", queueOpen ? "1" : "0"), [queueOpen]);
@@ -198,7 +215,34 @@ function App() {
   }, [status, mini]);
 
   useEffect(() => {
-    invoke<Settings>("get_settings").then(setSettings).catch(fail);
+    invoke<Settings>("get_settings")
+      .then((s) => {
+        setSettings(s);
+        const next = normalizeTheme(s.theme);
+        setTheme(next);
+        applyTheme(next);
+        if (s.restoreSession === false) return;
+        return invoke<SessionState>("get_session").then((session) => {
+          const ui = session.ui;
+          if (ui.search) {
+            setSearchInput(ui.search);
+            setSearch(ui.search);
+          }
+          if (ui.albumSort) setAlbumSort(ui.albumSort);
+          setShowBrowser(!!ui.showBrowser);
+          setBrowser({ genres: ui.genres ?? [], artists: ui.artists ?? [], albums: ui.albums ?? [] });
+          setQueueOpen(!!ui.queueOpen);
+          if (ui.sorts?.length) localStorage.setItem("tc.sorts", JSON.stringify(ui.sorts));
+          setSessionTick((n) => n + 1);
+          if (ui.view === "albums") setView({ kind: "albums" });
+          else if (ui.view === "album" && ui.album) {
+            setView({ kind: "album", albumArtist: ui.albumArtist, album: ui.album, year: ui.albumYear });
+          } else if (ui.view === "playlist" && ui.playlistId) setView({ kind: "playlist", id: ui.playlistId });
+          else if (ui.view === "playlists") setView({ kind: "playlists" });
+          else setView({ kind: "songs" });
+        });
+      })
+      .catch(fail);
     invoke<AudioDevice[]>("audio_devices").then(setDevices).catch(fail);
     invoke<number>("scan_problem_count").then(setProblemCount).catch(() => {});
     refreshPlaylists();
@@ -385,6 +429,37 @@ function App() {
     }
   };
 
+  useEffect(() => {
+    if (settings.restoreSession === false) return;
+    const sorts: SortKey[] = (() => {
+      try {
+        const v = JSON.parse(localStorage.getItem("tc.sorts") ?? "[]");
+        return Array.isArray(v) ? v : [];
+      } catch {
+        return [];
+      }
+    })();
+    const ui: UiSession = {
+      view: view.kind,
+      albumArtist: view.kind === "album" ? view.albumArtist : "",
+      album: view.kind === "album" ? view.album : "",
+      albumYear: view.kind === "album" ? view.year : null,
+      playlistId: view.kind === "playlist" ? view.id : null,
+      search,
+      sorts,
+      albumSort,
+      showBrowser,
+      genres: browser.genres,
+      artists: browser.artists,
+      albums: browser.albums,
+      queueOpen,
+    };
+    const t = setTimeout(() => {
+      invoke("save_ui_session", { ui }).catch(() => {});
+    }, 400);
+    return () => clearTimeout(t);
+  }, [view, search, albumSort, showBrowser, browser, queueOpen, settings.restoreSession]);
+
   const current = view.kind === "playlist" ? playlists.find((p) => p.id === view.id) : undefined;
   const base: Source =
     view.kind === "album"
@@ -400,7 +475,7 @@ function App() {
         : view.kind === "playlist"
           ? "playlist:" + view.id
           : "playlists";
-  viewKey.current = tableKey;
+  viewKey.current = tableKey + ":" + sessionTick;
   if (view.kind === "playlist") lastPlaylist.current = view.id;
 
   const libraryView: LibraryView =
@@ -464,8 +539,6 @@ function App() {
 
   const pct = progress && progress.total > 0 ? (100 * progress.done) / progress.total : 0;
   const savedMissing = settings.audioDevice !== null && !devices.some((d) => d.name === settings.audioDevice);
-  const navClass = (active: boolean) => "nav" + (active ? " active" : "");
-
   if (mini) {
     return (
       <div className="app mini-app">
@@ -517,6 +590,8 @@ function App() {
         queueOpen={queueOpen}
         onQueue={() => setQueueOpen((v) => !v)}
         onMini={toggleMini}
+        theme={theme}
+        onTheme={changeTheme}
       />
       {showAgent && <AgentPanel onClose={() => setShowAgent(false)} />}
 
@@ -586,16 +661,38 @@ function App() {
             <button onClick={() => newPlaylist(true)} title="New smart playlist">
               ✦+
             </button>
+            <button
+              onClick={() => {
+                invoke<number>("playlist_folder_create", { name: "New folder", parentId: null })
+                  .then(() => refreshPlaylists())
+                  .catch(fail);
+              }}
+              title="New folder"
+            >
+              📁+
+            </button>
             <button onClick={importM3u} title="Import M3U/M3U8">
               ↧
             </button>
           </div>
-          {playlists.map((p) => (
-            <button key={p.id} className={navClass(view.kind === "playlist" && view.id === p.id)} onClick={() => goto({ kind: "playlist", id: p.id })}>
-              <span className="pname">{(p.smart ? "✦ " : "♫ ") + p.name}</span>
-              <span className="n">{p.tracks}</span>
-            </button>
-          ))}
+          <PlaylistTree
+            playlists={playlists}
+            folders={playlistFolders}
+            activeId={view.kind === "playlist" ? view.id : null}
+            onOpen={(id) => goto({ kind: "playlist", id })}
+            onMovePlaylist={(playlistId, folderId) => {
+              invoke("playlist_set_folder", { id: playlistId, folderId }).then(refreshPlaylists).catch(fail);
+            }}
+            onRenameFolder={(id, name) => {
+              invoke("playlist_folder_rename", { id, name }).then(refreshPlaylists).catch(fail);
+            }}
+            onDeleteFolder={(id) => {
+              invoke("playlist_folder_delete", { id }).then(refreshPlaylists).catch(fail);
+            }}
+            onMoveFolder={(id, parentId) => {
+              invoke("playlist_folder_move", { id, parentId }).then(refreshPlaylists).catch(fail);
+            }}
+          />
         </nav>
 
         <section className="content">
@@ -715,7 +812,7 @@ function App() {
           {(view.kind === "songs" || view.kind === "album" || (view.kind === "playlist" && current)) && (
             <TrackTable
               offlineRoots={offlineRoots.map((r) => r.path)}
-              key={tableKey}
+              key={tableKey + ":" + sessionTick}
               base={base}
               reloadTick={reloadTick}
               status={status}

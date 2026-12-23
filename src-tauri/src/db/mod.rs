@@ -29,7 +29,8 @@ pub use albums::{AlbumRow, ArtSource};
 pub use browser::BrowserFilter;
 pub use onlineart::{JobAlbum, OnlineArt};
 pub use playlists::{
-    Op, PlaylistInfo, Rule, SmartRules, export_destination, export_destination_in, to_m3u8,
+    Op, PlaylistFolder, PlaylistInfo, Rule, SmartRules, export_destination, export_destination_in,
+    to_m3u8,
 };
 pub use problems::{ProblemSync, ScanProblem};
 pub use relink::{PendingHash, Relink, RelinkLogRow};
@@ -38,7 +39,7 @@ pub use tags::TagBatchRow;
 
 /// Migration N (0-based) upgrades the schema from version N to N+1. Never edit one that has
 /// shipped; add a new one.
-const MIGRATIONS: &[&str] = &[
+pub(crate) const MIGRATIONS: &[&str] = &[
     "CREATE TABLE tracks (
         id INTEGER PRIMARY KEY,
         path TEXT NOT NULL UNIQUE,
@@ -232,6 +233,18 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (batch_id, path)
     );
     CREATE INDEX tag_batches_created ON tag_batches (created_at DESC);",
+    "-- Playlist folders: a tree in the sidebar. Playlists keep their rows when a folder is
+    -- deleted; they move to the folder's parent (or the root).
+    CREATE TABLE playlist_folders (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        parent_id INTEGER,
+        position INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX playlist_folders_parent ON playlist_folders (parent_id, position);
+    ALTER TABLE playlists ADD COLUMN folder_id INTEGER;
+    CREATE INDEX playlists_folder ON playlists (folder_id);",
 ];
 
 /// One track as read from a file (what the scanner stores).

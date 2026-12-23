@@ -3,10 +3,12 @@
 //!
 //! Order: a picture embedded in one of the album's files first, then a folder image named cover,
 //! folder or front (jpg, jpeg or png) next to the tracks, then the Windows Media Player files
-//! (AlbumArt_{GUID}_Large.jpg, then AlbumArtSmall.jpg). Music files are only read, never written.
-//! Thumbnails are made lazily, the first time an album is shown. A cached thumbnail is named after
-//! a hash of its source file (path, modified time, size), so changed art is picked up and nothing
-//! stale is ever served.
+//! (AlbumArt_{GUID}_Large.jpg, then AlbumArtSmall.jpg). When an album is split across folders
+//! (Disc 1, Disc 2, or scattered folders that share the same album), every track folder is tried,
+//! then the parent of a disc subfolder, then any sibling track's folder. Music files are only
+//! read, never written. Thumbnails are made lazily, the first time an album is shown. A cached
+//! thumbnail is named after a hash of its source file (path, modified time, size), so changed art
+//! is picked up and nothing stale is ever served.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -27,8 +29,10 @@ const FOLDER_NAMES: [&str; 3] = ["cover", "folder", "front"];
 const FOLDER_EXTS: [&str; 3] = ["jpg", "jpeg", "png"];
 /// Windows Media Player leaves "AlbumArt_{GUID}_Large.jpg" (best) and "AlbumArtSmall.jpg" (last resort).
 const WMP_SMALL: &str = "albumartsmall.jpg";
-/// How many files / folders of one album are tried before giving up.
-const TRIES: usize = 3;
+/// How many embedded pictures of one album are tried before falling back to folder images.
+const EMBEDDED_TRIES: usize = 8;
+/// How many distinct folders of one album are tried (split-disc albums can have several).
+const FOLDER_TRIES: usize = 32;
 
 /// A thumbnail (JPEG bytes) for an album, given its tracks in play order. Reads the cache first.
 ///
@@ -42,7 +46,7 @@ pub fn album_thumb(
     let cache = data_dir.join("thumbs");
     let px = THUMB_PX.to_string();
 
-    for s in sources.iter().filter(|s| s.has_art).take(TRIES) {
+    for s in sources.iter().filter(|s| s.has_art).take(EMBEDDED_TRIES) {
         let key = cache_key(&[
             "embedded",
             &s.path,
@@ -59,18 +63,8 @@ pub fn album_thumb(
         }
     }
 
-    let mut seen = HashSet::new();
-    for s in sources {
-        let Some(dir) = Path::new(&s.path).parent() else {
-            continue;
-        };
-        if !seen.insert(dir.to_path_buf()) {
-            continue;
-        }
-        if seen.len() > TRIES {
-            break;
-        }
-        let Some(img) = find_folder_image(dir) else {
+    for dir in album_art_folders(sources.iter().map(|s| s.path.as_str())) {
+        let Some(img) = find_folder_image(&dir) else {
             continue;
         };
         let Ok(meta) = fs::metadata(&img) else {
@@ -127,14 +121,54 @@ pub fn online_thumb(data_dir: &Path, file: &str) -> Option<Vec<u8>> {
     Some(jpg)
 }
 
-/// True when the folder of any of these files has a cover image (see [find_folder_image]).
+/// True when any of these files has a folder cover, including the parent of a disc subfolder.
 pub fn has_folder_art(paths: &[&str]) -> bool {
+    album_art_folders(paths.iter().copied()).any(|d| find_folder_image(&d).is_some())
+}
+
+/// Folders to search for an album cover: each track's folder, then the parent of a disc
+/// subfolder (`Disc 1`, `CD 2`, …), then remaining unique folders. Indexed album lookups
+/// already supply every path that shares the album key, so sibling folders are included.
+fn album_art_folders<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+) -> impl Iterator<Item = PathBuf> {
+    let mut ordered = Vec::new();
     let mut seen = HashSet::new();
-    paths
+    let mut parents = Vec::new();
+    for path in paths {
+        let Some(dir) = Path::new(path).parent() else {
+            continue;
+        };
+        if seen.insert(dir.to_path_buf()) {
+            ordered.push(dir.to_path_buf());
+        }
+        if is_disc_folder(dir)
+            && let Some(parent) = dir.parent()
+            && seen.insert(parent.to_path_buf())
+        {
+            parents.push(parent.to_path_buf());
+        }
+        if ordered.len() + parents.len() >= FOLDER_TRIES {
+            break;
+        }
+    }
+    ordered.into_iter().chain(parents)
+}
+
+/// True for names like "Disc 1", "CD2", "Disk 01".
+pub fn is_disc_folder(dir: &Path) -> bool {
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let n = name.trim().to_ascii_lowercase();
+    let Some(rest) = ["disc", "disk", "cd", "dvd"]
         .iter()
-        .filter_map(|p| Path::new(p).parent())
-        .filter(|d| seen.insert(d.to_path_buf()))
-        .any(|d| find_folder_image(d).is_some())
+        .find_map(|p| n.strip_prefix(p))
+    else {
+        return false;
+    };
+    let rest = rest.trim_start_matches([' ', '_', '-', '.']);
+    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
 }
 
 /// The best cover image file in a folder: cover, folder, then front; jpg, jpeg, then png; then
@@ -509,5 +543,64 @@ mod tests {
             "red local cover, not the green online one"
         );
         fs::remove_dir_all(data).ok();
+    }
+
+    #[test]
+    fn disc_folder_names_are_recognised() {
+        assert!(is_disc_folder(Path::new("/m/Album/Disc 1")));
+        assert!(is_disc_folder(Path::new("/m/Album/CD2")));
+        assert!(is_disc_folder(Path::new("/m/Album/disk_03")));
+        assert!(!is_disc_folder(Path::new("/m/Album")));
+        assert!(!is_disc_folder(Path::new("/m/Album/Disco")));
+    }
+
+    #[test]
+    fn split_folder_album_finds_parent_sibling_and_embedded_art() {
+        let music = temp("split");
+        let data = temp("split-data");
+        let disc1 = music.join("Disc 1");
+        let disc2 = music.join("Disc 2");
+        fs::create_dir_all(&disc1).unwrap();
+        fs::create_dir_all(&disc2).unwrap();
+
+        // Cover only in the parent album folder: disc subfolders should still find it.
+        image::RgbImage::from_pixel(300, 300, image::Rgb([200, 10, 10]))
+            .save(music.join("cover.png"))
+            .unwrap();
+        let t1 = disc1.join("01.mp3");
+        let t2 = disc2.join("01.mp3");
+        fs::write(&t1, b"not audio").unwrap();
+        fs::write(&t2, b"not audio").unwrap();
+        let sources = [source(&t1, false), source(&t2, false)];
+        assert!(has_folder_art(&[
+            sources[0].path.as_str(),
+            sources[1].path.as_str()
+        ]));
+        let thumb = album_thumb(&data, &sources, None).expect("parent folder cover");
+        let px = image::load_from_memory(&thumb).unwrap().to_rgb8();
+        assert!(px.get_pixel(5, 5)[0] > 150, "red parent cover");
+
+        // Sibling folder art: Disc 2 has the cover, Disc 1 does not, no parent cover.
+        fs::remove_file(music.join("cover.png")).unwrap();
+        image::RgbImage::from_pixel(280, 280, image::Rgb([10, 200, 10]))
+            .save(disc2.join("folder.jpg"))
+            .unwrap();
+        let data2 = temp("split-data-2");
+        let thumb = album_thumb(&data2, &sources, None).expect("sibling disc folder cover");
+        let px = image::load_from_memory(&thumb).unwrap().to_rgb8();
+        assert!(px.get_pixel(5, 5)[1] > 150, "green sibling cover");
+
+        // Embedded art on a later track still wins over folder images.
+        let wav = disc1.join("embedded.wav");
+        wav_with_cover(&wav, &png(120, 80));
+        let sources = [source(&t1, false), source(&wav, true)];
+        let data3 = temp("split-data-3");
+        let thumb = album_thumb(&data3, &sources, None).expect("embedded");
+        assert_eq!(dims(&thumb), (120, 80));
+
+        fs::remove_dir_all(music).ok();
+        fs::remove_dir_all(data).ok();
+        fs::remove_dir_all(data2).ok();
+        fs::remove_dir_all(data3).ok();
     }
 }

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Stars } from "./Stars";
 import { clock } from "./TrackTable";
 import type { AudioDevice, PlayerStatus } from "./types";
+import { nextTheme, themeLabel, type Theme } from "./theme";
 
 export type LibraryView = "songs" | "albums" | "playlists";
 
@@ -30,6 +31,8 @@ interface Props {
   queueOpen: boolean;
   onQueue: () => void;
   onMini: () => void;
+  theme: Theme;
+  onTheme: (theme: Theme) => void;
 }
 
 const REPEAT_NEXT: Record<PlayerStatus["repeat"], PlayerStatus["repeat"]> = {
@@ -128,6 +131,8 @@ export function Toolbar({
   queueOpen,
   onQueue,
   onMini,
+  theme,
+  onTheme,
 }: Props) {
   const state = status?.state ?? "stopped";
   const playing = state === "playing";
@@ -297,6 +302,14 @@ export function Toolbar({
         </button>
         <button type="button" aria-label="Mini-player" title="Mini-player (Ctrl+Shift+M)" onClick={onMini}>
           Mini
+        </button>
+        <button
+          type="button"
+          aria-label={themeLabel(theme)}
+          title={themeLabel(theme) + " (click to change)"}
+          onClick={() => onTheme(nextTheme(theme))}
+        >
+          {theme === "dark" ? "Dark" : theme === "light" ? "Light" : "Auto"}
         </button>
         <button type="button" className="icon-btn" aria-label="Settings" title="Settings" onClick={onSettings}>
           <GearIcon />

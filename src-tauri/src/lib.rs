@@ -15,6 +15,7 @@
 //! - [stats]: play and skip counting
 //! - [watch]: folder watching that triggers incremental rescans
 //! - [settings]: small JSON settings in the app data directory
+//! - [session]: window, view and paused-queue restore
 //! - [tags]: tag and cover-art writing with plan + undo
 
 mod api;
@@ -29,6 +30,7 @@ pub mod import;
 pub mod library;
 pub(crate) mod magic;
 pub mod media;
+pub mod session;
 pub mod settings;
 pub mod stats;
 pub mod tags;
@@ -40,12 +42,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
 
 use audio::{
     Engine, PrevAction, Repeat, ReplayGainConfig, ReplayGainMode, Status, previous_target,
 };
-use db::{AlbumRow, Db, PlaylistInfo, SmartRules, Source, TrackRow};
+use db::{AlbumRow, Db, PlaylistFolder, PlaylistInfo, SmartRules, Source, TrackRow};
+use session::{Session, UiSession, WindowGeom};
 use settings::Settings;
 use stats::{PlayTracker, Playing, StatEvent};
 
@@ -81,6 +84,8 @@ pub(crate) struct App {
     media: Mutex<media::Session>,
     /// Library roots that were online the last time the watcher was started.
     watched_online: Mutex<Vec<String>>,
+    /// Last saved session (window, view, paused queue).
+    session: Mutex<Session>,
 }
 
 /// Lets the API server reach the app state from its own threads.
@@ -95,6 +100,7 @@ impl api::server::Host for TauriHost {
 impl App {
     fn new(data_dir: PathBuf) -> Self {
         let settings = Settings::load(&data_dir);
+        let session = Session::load(&data_dir);
         let shuffle = settings.shuffle;
         let repeat = Repeat::parse(&settings.repeat).unwrap_or(Repeat::Off);
         let replaygain = ReplayGainConfig {
@@ -121,6 +127,7 @@ impl App {
             replaygain: Mutex::new(replaygain),
             media: Mutex::new(media::Session::noop()),
             watched_online: Mutex::new(Vec::new()),
+            session: Mutex::new(session),
         }
     }
 
@@ -239,6 +246,75 @@ impl App {
             settings.replaygain_preamp = cfg.preamp_db;
         }
         settings.save(&self.data_dir)
+    }
+
+    fn restore_enabled(&self) -> bool {
+        self.settings
+            .lock()
+            .map(|s| s.restore_session)
+            .unwrap_or(true)
+    }
+
+    /// Writes the current session file. Playback is snapshotted from the engine when it is open.
+    pub(crate) fn save_session(&self) -> Result<(), String> {
+        let mut session = self
+            .session
+            .lock()
+            .map_err(|_| "session lock poisoned")?
+            .clone();
+        let status = self.status();
+        let engine_open = self.player.lock().ok().is_some_and(|p| p.is_some());
+        if status.state != "stopped" {
+            session.playback.queue = self.queue_paths();
+            session.playback.index = status.index.unwrap_or(0);
+            session.playback.position_secs = status.position_secs;
+            session.playback.volume = status.volume;
+        } else if engine_open {
+            session.playback.queue.clear();
+            session.playback.index = 0;
+            session.playback.position_secs = 0.0;
+            session.playback.volume = status.volume;
+        } else {
+            session.playback.volume = status.volume;
+        }
+        session.save(&self.data_dir)?;
+        *self.session.lock().map_err(|_| "session lock poisoned")? = session;
+        Ok(())
+    }
+
+    pub(crate) fn save_ui_session(&self, ui: UiSession) -> Result<(), String> {
+        {
+            let mut session = self.session.lock().map_err(|_| "session lock poisoned")?;
+            session.ui = ui;
+        }
+        self.save_session()
+    }
+
+    pub(crate) fn save_window_geom(&self, geom: WindowGeom) -> Result<(), String> {
+        {
+            let mut session = self.session.lock().map_err(|_| "session lock poisoned")?;
+            session.window = geom;
+        }
+        self.save_session()
+    }
+
+    /// Reloads the saved queue paused. Missing files are dropped. Never starts audible playback.
+    pub(crate) fn restore_playback(&self) -> Result<(), String> {
+        if !self.restore_enabled() {
+            return Ok(());
+        }
+        let playback = {
+            let session = self.session.lock().map_err(|_| "session lock poisoned")?;
+            session::sanitize_playback(&session.playback)
+        };
+        if playback.queue.is_empty() {
+            return Ok(());
+        }
+        let paths: Vec<PathBuf> = playback.queue.iter().map(PathBuf::from).collect();
+        self.with_engine(|e| {
+            e.set_volume(playback.volume);
+            e.restore_paused(paths, playback.index, playback.position_secs);
+        })
     }
 
     pub(crate) fn queue_paths(&self) -> Vec<String> {
@@ -454,6 +530,39 @@ fn audio_devices() -> Result<Vec<audio::AudioDevice>, String> {
 #[tauri::command]
 fn get_settings(app: State<App>) -> Settings {
     app.settings.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// Saves the theme ("system", "light" or "dark").
+#[tauri::command]
+fn set_theme(app: State<App>, theme: String) -> Result<Settings, String> {
+    let mut s = app.settings.lock().map_err(|_| "settings lock poisoned")?;
+    s.theme = settings::normalize_theme(&theme);
+    s.save(&app.data_dir)?;
+    Ok(s.clone())
+}
+
+/// Turns session restore on or off.
+#[tauri::command]
+fn set_restore_session(app: State<App>, enabled: bool) -> Result<Settings, String> {
+    let mut s = app.settings.lock().map_err(|_| "settings lock poisoned")?;
+    s.restore_session = enabled;
+    s.save(&app.data_dir)?;
+    Ok(s.clone())
+}
+
+#[tauri::command]
+fn get_session(app: State<App>) -> Session {
+    app.session.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn save_ui_session(app: State<App>, ui: UiSession) -> Result<(), String> {
+    app.save_ui_session(ui)
+}
+
+#[tauri::command]
+fn save_window_geom(app: State<App>, geom: WindowGeom) -> Result<(), String> {
+    app.save_window_geom(geom)
 }
 
 #[derive(Serialize, Clone)]
@@ -1094,6 +1203,40 @@ fn playlists(app: State<App>) -> Result<Vec<PlaylistInfo>, String> {
     app.db()?.list_playlists()
 }
 
+#[tauri::command]
+fn playlist_folders(app: State<App>) -> Result<Vec<PlaylistFolder>, String> {
+    app.db()?.list_playlist_folders()
+}
+
+#[tauri::command]
+fn playlist_folder_create(
+    app: State<App>,
+    name: String,
+    parent_id: Option<i64>,
+) -> Result<i64, String> {
+    app.db()?.create_playlist_folder(&name, parent_id)
+}
+
+#[tauri::command]
+fn playlist_folder_rename(app: State<App>, id: i64, name: String) -> Result<(), String> {
+    app.db()?.rename_playlist_folder(id, &name)
+}
+
+#[tauri::command]
+fn playlist_folder_delete(app: State<App>, id: i64) -> Result<(), String> {
+    app.db()?.delete_playlist_folder(id)
+}
+
+#[tauri::command]
+fn playlist_folder_move(app: State<App>, id: i64, parent_id: Option<i64>) -> Result<(), String> {
+    app.db()?.move_playlist_folder(id, parent_id)
+}
+
+#[tauri::command]
+fn playlist_set_folder(app: State<App>, id: i64, folder_id: Option<i64>) -> Result<(), String> {
+    app.db()?.set_playlist_folder(id, folder_id)
+}
+
 /// Creates a manual playlist, or a smart one when "rules" is given. Returns its id.
 #[tauri::command]
 fn playlist_create(
@@ -1401,6 +1544,71 @@ fn queue_jump(app: State<App>, position: usize) -> Result<(), String> {
     app.with_engine(|e| e.jump(position))
 }
 
+fn monitor_rects(win: &tauri::WebviewWindow) -> Vec<session::MonitorRect> {
+    win.available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let pos = m.position();
+            let size = m.size();
+            session::MonitorRect {
+                x: pos.x,
+                y: pos.y,
+                width: size.width,
+                height: size.height,
+            }
+        })
+        .collect()
+}
+
+fn restore_window(handle: &tauri::AppHandle) {
+    let app = handle.state::<App>();
+    if !app.restore_enabled() {
+        return;
+    }
+    let Some(win) = handle.get_webview_window("main") else {
+        return;
+    };
+    let saved = app
+        .session
+        .lock()
+        .map(|s| s.window.clone())
+        .unwrap_or_default();
+    let geom = session::clamp_window(saved, &monitor_rects(&win));
+    let _ = win.set_size(PhysicalSize::new(geom.width, geom.height));
+    let _ = win.set_position(PhysicalPosition::new(geom.x, geom.y));
+    if geom.maximized {
+        let _ = win.maximize();
+    }
+}
+
+fn capture_window(handle: &tauri::AppHandle) {
+    let Some(win) = handle.get_webview_window("main") else {
+        return;
+    };
+    let Ok(size) = win.outer_size() else {
+        return;
+    };
+    // Mini-player is smaller than the main window minimum; keep the last main geometry.
+    if size.width < session::MIN_WIDTH || size.height < session::MIN_HEIGHT {
+        let app = handle.state::<App>();
+        let _ = app.save_session();
+        return;
+    }
+    let Ok(pos) = win.outer_position() else {
+        return;
+    };
+    let geom = WindowGeom {
+        width: size.width,
+        height: size.height,
+        x: pos.x,
+        y: pos.y,
+        maximized: win.is_maximized().unwrap_or(false),
+    };
+    let app = handle.state::<App>();
+    let _ = app.save_window_geom(geom);
+}
+
 /// Builds and runs the Tauri application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -1418,6 +1626,30 @@ pub fn run() {
                 let app = app.state::<App>();
                 if let Ok(s) = app.settings.lock() {
                     ffmpeg::setup::apply(&s, &app.data_dir);
+                }
+            }
+            restore_window(app.handle());
+            {
+                let handle = app.handle().clone();
+                if let Some(win) = handle.get_webview_window("main") {
+                    let h = handle.clone();
+                    win.on_window_event(move |event| {
+                        if matches!(
+                            event,
+                            WindowEvent::Moved(_)
+                                | WindowEvent::Resized(_)
+                                | WindowEvent::CloseRequested { .. }
+                                | WindowEvent::Destroyed
+                        ) {
+                            capture_window(&h);
+                        }
+                    });
+                }
+            }
+            {
+                let app = app.state::<App>();
+                if let Err(e) = app.restore_playback() {
+                    eprintln!("session playback was not restored: {e}");
                 }
             }
             {
@@ -1449,6 +1681,7 @@ pub fn run() {
                         if rounds.is_multiple_of(8) {
                             app.check_device();
                             check_roots(&handle);
+                            let _ = app.save_session();
                         }
                     }
                 })?;
@@ -1457,6 +1690,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             audio_devices,
             get_settings,
+            set_theme,
+            set_restore_session,
+            get_session,
+            save_ui_session,
+            save_window_geom,
             app_info,
             ffmpeg_status,
             ffmpeg_install,
@@ -1488,6 +1726,12 @@ pub fn run() {
             track_thumb,
             art_cache_info,
             playlists,
+            playlist_folders,
+            playlist_folder_create,
+            playlist_folder_rename,
+            playlist_folder_delete,
+            playlist_folder_move,
+            playlist_set_folder,
             playlist_create,
             playlist_rename,
             playlist_delete,

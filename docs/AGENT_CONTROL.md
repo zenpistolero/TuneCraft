@@ -57,6 +57,10 @@ tunecraft playlist import <file.m3u8>
 tunecraft import-itunes <Library.xml> [--apply]
 tunecraft playlist create "Best of" --smart @rules.json
 tunecraft playlist rules <id|name> @rules.json | rename | delete
+tunecraft playlist folders | folder-create <name> [--parent id] | folder-rename <id> <name>
+tunecraft playlist folder-delete <id> | folder-move <id> --parent <id> | folder-move <id> --root
+tunecraft playlist move <id|name> --folder <id> | move <id|name> --root
+(`playlists` is an alias of `playlist`.)
 tunecraft devices | devices select "Speakers (Realtek)" [--force]
 tunecraft fetch-art                       progress of online cover lookup
 tunecraft fetch-art --album "Kind of Blue" --artist "Miles Davis"
@@ -90,7 +94,7 @@ Exit codes: 0 ok, 1 the app refused or failed, 2 the app cannot be found (not ru
 
 **Cursor** (`~/.cursor/mcp.json` or the project's `.cursor/mcp.json`): the same `mcpServers` block. For another data folder add `"env": { "TUNECRAFT_DATA_DIR": "..." }`.
 
-Tools: `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `set_shuffle`, `set_repeat`, `set_replaygain`, `get_queue`, `queue_add`, `queue_play_next`, `queue_remove`, `queue_move`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`, `list_library`, `add_library_folder`, `remove_library_folder`, `scan_library`, `import_playlist`, `import_itunes`, `plan_tags`, `apply_tags`, `undo_tags`, `tag_history`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
+Tools: `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `set_shuffle`, `set_repeat`, `set_replaygain`, `get_queue`, `queue_add`, `queue_play_next`, `queue_remove`, `queue_move`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_playlist_folders`, `create_playlist_folder`, `update_playlist_folder`, `delete_playlist_folder`, `move_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`, `list_library`, `add_library_folder`, `remove_library_folder`, `scan_library`, `import_playlist`, `import_itunes`, `plan_tags`, `apply_tags`, `undo_tags`, `tag_history`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
 
 `fetch_art` looks up covers from MusicBrainz and the Cover Art Archive. With no arguments it returns progress. `albumArtist` and `album` fetch that album now. `missing: true` starts the background search for albums that have no cover (`retryNone` searches again where an earlier search found nothing). `cancel: true` stops that search after the current album. It is refused while Online covers is off in the app, and it does not turn that setting on. The same one-request-per-second MusicBrainz limit applies. Images are cached in the app data folder; music files are never written, and local art still wins for display.
 
@@ -122,10 +126,14 @@ Base `http://127.0.0.1:<port>/v1`, JSON in and out, `Authorization: Bearer <toke
 | POST `/tracks/{id\|current}/rating` | `{"stars":4.5}` or `null` | 0 to 5, half steps |
 | POST `/tracks/{id\|current}/favorite` | `{"favorite":true}` | |
 | POST `/tracks/{id\|current}/custom/{1-4}` | `{"value":"text"}` or `null` | |
-| GET `/playlists`, GET `/playlists/{id}` | | |
-| POST `/playlists` | `{"name", "rules"?, <selector>?}` | smart if `rules` is given; otherwise a manual playlist, filled from the selector if present |
-| PATCH `/playlists/{id}` | `{"name"?, "rules"?}` | |
+| GET `/playlists`, GET `/playlists/{id}` | | each playlist includes `folderId` (`null` at the root) |
+| POST `/playlists` | `{"name", "rules"?, "folderId"?, <selector>?}` | smart if `rules` is given; otherwise a manual playlist, filled from the selector if present |
+| PATCH `/playlists/{id}` | `{"name"?, "rules"?, "folderId"?}` | `folderId: null` moves the playlist to the root |
 | DELETE `/playlists/{id}` | | |
+| GET `/playlist-folders` | | `{folders: [{id, name, parentId, position}]}` |
+| POST `/playlist-folders` | `{"name", "parentId"?}` | create a folder; omit `parentId` for the root |
+| PATCH `/playlist-folders/{id}` | `{"name"?, "parentId"?}` | rename and/or move; `parentId: null` moves to the root |
+| DELETE `/playlist-folders/{id}` | | delete a folder; its playlists and subfolders move to the parent (or the root) |
 | GET `/playlists/{id}/tracks` | `limit`, `offset` | |
 | POST `/playlists/{id}/tracks` | a track selector | add to a manual playlist |
 | DELETE `/playlists/{id}/tracks` | `{"positions":[0,3]}` | |

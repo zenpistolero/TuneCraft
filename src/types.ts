@@ -15,6 +15,8 @@ export interface Settings {
   repeat?: string;
   replaygain?: string;
   replaygainPreamp?: number;
+  theme?: "system" | "light" | "dark" | string;
+  restoreSession?: boolean;
 }
 export interface QueueItem {
   position: number;
@@ -194,6 +196,33 @@ export interface PlaylistInfo {
   tracks: number;
   missing: number;
   rules: SmartRules | null;
+  folderId?: number | null;
+}
+export interface PlaylistFolder {
+  id: number;
+  name: string;
+  parentId: number | null;
+  position: number;
+}
+export interface UiSession {
+  view: string;
+  albumArtist: string;
+  album: string;
+  albumYear: number | null;
+  playlistId: number | null;
+  search: string;
+  sorts: SortKey[];
+  albumSort: string;
+  showBrowser: boolean;
+  genres: string[];
+  artists: string[];
+  albums: string[];
+  queueOpen: boolean;
+}
+export interface SessionState {
+  window: { width: number; height: number; x: number; y: number; maximized: boolean };
+  ui: UiSession;
+  playback: { queue: string[]; index: number; positionSecs: number; volume: number };
 }
 export interface AppInfo {
   audioNotice: string | null;
