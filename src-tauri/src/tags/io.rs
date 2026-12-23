@@ -306,6 +306,8 @@ pub fn write_file(
         }
         #[cfg(not(unix))]
         {
+            // On Windows this is the way to clear the read-only attribute.
+            #[allow(clippy::permissions_set_readonly_false)]
             perms.set_readonly(false);
         }
         let _ = fs::set_permissions(&tmp, perms);
