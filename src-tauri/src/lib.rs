@@ -25,6 +25,7 @@ pub mod coverart;
 pub mod db;
 pub mod ffmpeg;
 pub mod hash;
+pub mod import;
 pub mod library;
 pub(crate) mod magic;
 pub mod settings;
@@ -72,6 +73,8 @@ pub(crate) struct App {
     /// Shuffle and repeat are remembered even while the sound card is closed.
     shuffle: AtomicBool,
     repeat: AtomicU8,
+    /// Library roots that were online the last time the watcher was started.
+    watched_online: Mutex<Vec<String>>,
 }
 
 /// Lets the API server reach the app state from its own threads.
@@ -102,6 +105,7 @@ impl App {
             covers: Arc::new(coverart::CoverState::new()),
             shuffle: AtomicBool::new(false),
             repeat: AtomicU8::new(Repeat::Off as u8),
+            watched_online: Mutex::new(Vec::new()),
         }
     }
 
@@ -227,8 +231,59 @@ impl App {
         Db::open(&self.data_dir.join("library.db"))
     }
 
-    fn library_folder(&self) -> Option<String> {
-        self.settings.lock().ok()?.library_folder.clone()
+    pub(crate) fn library_folders(&self) -> Vec<String> {
+        self.settings
+            .lock()
+            .ok()
+            .map(|s| s.library_folders.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn add_library_folder(&self, folder: &str) -> Result<Vec<LibraryRoot>, String> {
+        {
+            let mut settings = self.settings.lock().map_err(|_| "settings lock poisoned")?;
+            settings.add_folder(folder);
+            settings.save(&self.data_dir)?;
+        }
+        Ok(self.library_status())
+    }
+
+    pub(crate) fn remove_library_folder(&self, folder: &str) -> Result<Vec<LibraryRoot>, String> {
+        {
+            let mut settings = self.settings.lock().map_err(|_| "settings lock poisoned")?;
+            if !settings.remove_folder(folder) {
+                return Err(format!("library folder not configured: {folder}"));
+            }
+            settings.save(&self.data_dir)?;
+        }
+        if let Ok(mut db) = self.db() {
+            let _ = db.drop_tracks_under(folder);
+        }
+        Ok(self.library_status())
+    }
+
+    pub(crate) fn library_status(&self) -> Vec<LibraryRoot> {
+        self.library_folders()
+            .into_iter()
+            .map(|path| LibraryRoot {
+                online: library::root_online(Path::new(&path)),
+                path,
+            })
+            .collect()
+    }
+
+    /// Scans every online library root. Offline roots are skipped and their tracks stay.
+    pub(crate) fn scan_configured(
+        &self,
+        on_progress: &(dyn Fn(library::Progress) + Sync),
+    ) -> Result<library::ScanSummary, String> {
+        let roots: Vec<PathBuf> = self
+            .library_folders()
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        let mut db = self.db()?;
+        library::scan_all(&mut db, &roots, on_progress)
     }
 
     fn apply_stats(&self, events: Vec<StatEvent>) {
@@ -325,6 +380,13 @@ fn get_settings(app: State<App>) -> Settings {
     app.settings.lock().map(|s| s.clone()).unwrap_or_default()
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LibraryRoot {
+    pub path: String,
+    pub online: bool,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AppInfo {
@@ -334,6 +396,8 @@ struct AppInfo {
     watching: bool,
     /// Progress of the background hash pass (files done, files to do), while it runs.
     hashing: Option<HashingInfo>,
+    /// Configured library roots and whether each is reachable.
+    library_roots: Vec<LibraryRoot>,
 }
 
 #[derive(Serialize)]
@@ -353,6 +417,7 @@ fn app_info(app: State<App>) -> AppInfo {
             .ok()
             .and_then(|p| *p)
             .map(|(done, total)| HashingInfo { done, total }),
+        library_roots: app.library_status(),
     }
 }
 
@@ -500,9 +565,10 @@ fn api_reset_token(handle: tauri::AppHandle, app: State<App>) -> Result<ApiInfo,
     Ok(api_info_of(&app))
 }
 
-/// Runs an incremental scan of "folder" unless one is already running. Returns false when busy.
-/// A background run (from the folder watcher) reports nothing unless something changed.
-fn scan_now(handle: &tauri::AppHandle, folder: &str, background: bool) -> bool {
+/// Runs an incremental scan of every online library root unless one is already running.
+/// Returns false when busy. A background run (from the folder watcher) reports nothing unless
+/// something changed. Offline roots are skipped and their tracks are left alone.
+fn scan_now(handle: &tauri::AppHandle, _folder: &str, background: bool) -> bool {
     let app = handle.state::<App>();
     if app.scanning.swap(true, Ordering::SeqCst) {
         if !background {
@@ -510,12 +576,10 @@ fn scan_now(handle: &tauri::AppHandle, folder: &str, background: bool) -> bool {
         }
         return false;
     }
-    let result = app.db().and_then(|mut db| {
-        library::scan(&mut db, Path::new(folder), &|p| {
-            if !background {
-                let _ = handle.emit("scan-progress", p);
-            }
-        })
+    let result = app.scan_configured(&|p| {
+        if !background {
+            let _ = handle.emit("scan-progress", p);
+        }
     });
     app.scanning.store(false, Ordering::SeqCst);
     start_hash_pass(handle);
@@ -589,27 +653,57 @@ fn start_hash_pass(handle: &tauri::AppHandle) {
     }
 }
 
-/// (Re)starts watching the saved library folder. Does nothing when there is none or it is
-/// unavailable (an unplugged drive); the folder is watched again after the next scan or restart.
+/// (Re)starts watching every online library root. Offline roots are skipped; they are watched
+/// again after they come back (the monitor checks) or after the next scan or restart.
 fn restart_watcher(handle: &tauri::AppHandle) {
     let app = handle.state::<App>();
-    let folder = app.library_folder();
+    let roots: Vec<PathBuf> = app
+        .library_folders()
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|p| library::root_online(p))
+        .collect();
     let Ok(mut slot) = app.watcher.lock() else {
         return;
     };
     *slot = None;
-    let Some(folder) = folder.filter(|f| Path::new(f).is_dir()) else {
+    if let Ok(mut watched) = app.watched_online.lock() {
+        *watched = roots
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+    }
+    if roots.is_empty() {
         return;
-    };
+    }
     let h = handle.clone();
-    let f = folder.clone();
-    match watch::LibraryWatcher::start(
-        &[PathBuf::from(&folder)],
-        Duration::from_secs(2),
-        move || scan_now(&h, &f, true),
-    ) {
+    match watch::LibraryWatcher::start(&roots, Duration::from_secs(2), move || {
+        scan_now(&h, "", true)
+    }) {
         Ok(w) => *slot = Some(w),
-        Err(e) => eprintln!("could not watch {folder}: {e}"),
+        Err(e) => eprintln!("could not watch library folders: {e}"),
+    }
+}
+
+/// If a previously offline root is reachable again, watch it and scan.
+fn check_roots(handle: &tauri::AppHandle) {
+    let app = handle.state::<App>();
+    let online: Vec<String> = app
+        .library_folders()
+        .into_iter()
+        .filter(|p| library::root_online(Path::new(p)))
+        .collect();
+    let previous = app
+        .watched_online
+        .lock()
+        .ok()
+        .map(|w| w.clone())
+        .unwrap_or_default();
+    if online != previous {
+        restart_watcher(handle);
+        if online.len() > previous.len() {
+            scan_now(handle, "", true);
+        }
     }
 }
 
@@ -653,20 +747,73 @@ fn export_scan_problems(app: State<App>, path: String) -> Result<i64, String> {
     Ok(count)
 }
 
-/// Scans a music folder on a background thread and then keeps watching it. Progress arrives as
-/// "scan-progress" events, then "scan-done" (with a summary) or "scan-error".
+/// Scans the configured library folders on a background thread and then keeps watching the
+/// ones that are online. If `folder` is given it is added to the list first (the old single-folder
+/// command). Progress arrives as "scan-progress" events, then "scan-done" or "scan-error".
 #[tauri::command]
-fn start_scan(handle: tauri::AppHandle, app: State<App>, folder: String) -> Result<(), String> {
-    {
-        let mut settings = app.settings.lock().map_err(|_| "settings lock poisoned")?;
-        settings.library_folder = Some(folder.clone());
-        settings.save(&app.data_dir)?;
+fn start_scan(
+    handle: tauri::AppHandle,
+    app: State<App>,
+    folder: Option<String>,
+) -> Result<(), String> {
+    if let Some(folder) = folder.filter(|f| !f.trim().is_empty()) {
+        app.add_library_folder(&folder)?;
+    }
+    if app.library_folders().is_empty() {
+        return Err("no library folder chosen".into());
     }
     std::thread::spawn(move || {
         restart_watcher(&handle);
-        scan_now(&handle, &folder, false);
+        scan_now(&handle, "", false);
     });
     Ok(())
+}
+
+#[tauri::command]
+fn library_roots(app: State<App>) -> Vec<LibraryRoot> {
+    app.library_status()
+}
+
+#[tauri::command]
+fn add_library_folder(
+    handle: tauri::AppHandle,
+    app: State<App>,
+    folder: String,
+) -> Result<Vec<LibraryRoot>, String> {
+    let roots = app.add_library_folder(&folder)?;
+    restart_watcher(&handle);
+    Ok(roots)
+}
+
+#[tauri::command]
+fn remove_library_folder(
+    handle: tauri::AppHandle,
+    app: State<App>,
+    folder: String,
+) -> Result<Vec<LibraryRoot>, String> {
+    let roots = app.remove_library_folder(&folder)?;
+    restart_watcher(&handle);
+    Ok(roots)
+}
+
+#[tauri::command]
+fn browser_values(
+    app: State<App>,
+    column: String,
+    search: String,
+    genres: Vec<String>,
+    artists: Vec<String>,
+    albums: Vec<String>,
+) -> Result<Vec<String>, String> {
+    app.db()?.browser_values(
+        &column,
+        &db::BrowserFilter {
+            search,
+            genres,
+            artists,
+            albums,
+        },
+    )
 }
 
 /// Number of tracks in a source (the library with a search, an album, or a playlist).
@@ -917,12 +1064,43 @@ fn playlist_move(app: State<App>, id: i64, from: i64, to: i64) -> Result<(), Str
     app.db()?.playlist_move(id, from, to)
 }
 
+/// Imports an M3U or M3U8 file as a new manual playlist. Returns matched and unmatched counts.
+#[tauri::command]
+fn playlist_import_m3u(
+    app: State<App>,
+    path: String,
+) -> Result<crate::import::m3u::M3uImport, String> {
+    crate::import::m3u::import_m3u(&app.db()?, Path::new(&path))
+}
+
+/// Preview of an Apple Library.xml import. Does not change the database.
+#[tauri::command]
+fn itunes_preview(
+    app: State<App>,
+    path: String,
+) -> Result<crate::import::itunes::ItunesPreview, String> {
+    crate::import::itunes::preview(&app.db()?, Path::new(&path))
+}
+
+/// Applies a previously previewed Library.xml import (ratings, counts, playlists). Database only.
+#[tauri::command]
+fn itunes_apply(
+    app: State<App>,
+    path: String,
+) -> Result<crate::import::itunes::ItunesPreview, String> {
+    crate::import::itunes::apply(&app.db()?, Path::new(&path))
+}
+
 /// Writes the playlist as an M3U8 file at "dest" (chosen by the user) and returns the final path.
 /// Refuses to write inside the music library folder.
 #[tauri::command]
 fn playlist_export(app: State<App>, id: i64, dest: String) -> Result<String, String> {
-    let library = app.library_folder();
-    let dest = db::export_destination(Path::new(&dest), library.as_deref().map(Path::new))?;
+    let roots: Vec<PathBuf> = app
+        .library_folders()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    let dest = db::export_destination_in(Path::new(&dest), &roots)?;
     let text = app.db()?.playlist_m3u8(id)?;
     std::fs::write(&dest, text).map_err(|e| format!("{}: {e}", dest.display()))?;
     Ok(dest.display().to_string())
@@ -1060,6 +1238,7 @@ pub fn run() {
                         rounds = rounds.wrapping_add(1);
                         if rounds.is_multiple_of(8) {
                             app.check_device();
+                            check_roots(&handle);
                         }
                     }
                 })?;
@@ -1080,6 +1259,13 @@ pub fn run() {
             relink_log,
             set_audio_device,
             start_scan,
+            library_roots,
+            add_library_folder,
+            remove_library_folder,
+            browser_values,
+            playlist_import_m3u,
+            itunes_preview,
+            itunes_apply,
             scan_problems,
             scan_problem_count,
             export_scan_problems,

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ProgressLine, mb, useFfmpeg } from "./ffmpeg";
-import type { RelinkLogRow } from "./types";
+import type { LibraryRoot, RelinkLogRow } from "./types";
 
 /** The Settings window. It will grow more tabs (see ROADMAP.md). */
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
@@ -138,8 +138,43 @@ function LibraryTab() {
       .catch((e) => setError(String(e)));
   };
 
+  const [roots, setRoots] = useState<LibraryRoot[]>([]);
+  const loadRoots = () => invoke<LibraryRoot[]>("library_roots").then(setRoots).catch((e) => setError(String(e)));
+  useEffect(() => {
+    loadRoots();
+  }, []);
+  const addFolder = async () => {
+    const picked = await open({ directory: true, multiple: false });
+    if (typeof picked !== "string") return;
+    invoke<LibraryRoot[]>("add_library_folder", { folder: picked }).then(setRoots).catch((e) => setError(String(e)));
+  };
+  const removeFolder = (path: string) => {
+    invoke<LibraryRoot[]>("remove_library_folder", { folder: path }).then(setRoots).catch((e) => setError(String(e)));
+  };
+
   return (
     <section>
+      <h3>Library folders</h3>
+      <p className="muted">
+        TuneCraft scans and watches every folder listed here. An unplugged drive is marked offline: its songs stay in
+        the library and are not treated as missing.
+      </p>
+      {roots.length === 0 && <p className="muted">No folders yet.</p>}
+      <ul className="relink">
+        {roots.map((r) => (
+          <li key={r.path}>
+            <div className="path">{r.path}</div>
+            <div className="ff-buttons">
+              <span className={r.online ? "watching" : "warn"}>{r.online ? "online" : "offline"}</span>
+              <button type="button" onClick={() => removeFolder(r.path)}>Remove</button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <div className="ff-buttons">
+        <button type="button" onClick={addFolder}>Add folder…</button>
+      </div>
+
       <h3>Missing files</h3>
       <p className="muted">
         When a file disappears, TuneCraft keeps its rating, play count, favorite mark and custom fields, in case it

@@ -116,6 +116,16 @@ html, body, #root { height: 100%; margin: 0; }
 .view-switch button[aria-selected="true"] { background: var(--tc-accent-soft); color: var(--tc-accent); font-weight: 600; }
 
 .folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.8; }
+.folder.offline, .body.offline { opacity: 0.55; }
+.body.drop-target { outline: 2px solid var(--tc-accent); outline-offset: -2px; }
+.browser { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0; border-bottom: 1px solid var(--tc-border); max-height: 11rem; }
+.browser-col { display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--tc-border); }
+.browser-col:last-child { border-right: 0; }
+.browser-head { font-weight: 600; padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--tc-border); }
+.browser-list { overflow-y: auto; }
+.browser-item { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: inherit; font: inherit; padding: 0.15rem 0.5rem; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-item:hover { background: var(--tc-button-hover); }
+.browser-item.on { background: var(--tc-accent-soft); color: var(--tc-accent); }
 
 .notice { padding: 0.3rem 0.6rem; display: flex; align-items: center; gap: 0.6rem; background: #2d7ff91a; }
 .notice button { font: inherit; color: inherit; background: var(--tc-button-bg); border: 1px solid var(--tc-border); border-radius: var(--tc-radius); height: var(--tc-control-h); padding: 0 0.55rem; cursor: pointer; }

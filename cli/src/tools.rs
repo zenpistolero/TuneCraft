@@ -244,6 +244,51 @@ pub fn definitions() -> Vec<Value> {
             ),
         ),
         tool(
+            "list_library",
+            "Configured library folders and whether each is online. An offline folder is skipped during scan and its tracks are kept.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "add_library_folder",
+            "Add a music folder to the library. Existing folders stay. Pass replace: true to keep only this folder (the old single-folder behaviour).",
+            obj(
+                json!({
+                    "path": {"type": "string"},
+                    "replace": {"type": "boolean", "description": "If true, drop other folders first"}
+                }),
+                &["path"],
+            ),
+        ),
+        tool(
+            "remove_library_folder",
+            "Stop using a music folder. Tracks under it leave the index; ratings and counts are kept as missing-file history.",
+            obj(json!({"path": {"type": "string"}}), &["path"]),
+        ),
+        tool(
+            "scan_library",
+            "Scan every online library folder. Offline folders are skipped and their tracks are not marked missing. Optional folder is added first.",
+            obj(json!({"folder": {"type": "string"}}), &[]),
+        ),
+        tool(
+            "import_playlist",
+            "Import an M3U or M3U8 file as a new manual playlist. Returns matched and unmatched counts. Music files are never written.",
+            obj(
+                json!({"path": {"type": "string", "description": "Path to the .m3u or .m3u8 file"}}),
+                &["path"],
+            ),
+        ),
+        tool(
+            "import_itunes",
+            "Preview or apply an Apple Music / iTunes Library.xml import (ratings, play counts, skip counts, user playlists). apply: false (the default) only returns the preview. Music files are never written.",
+            obj(
+                json!({
+                    "path": {"type": "string"},
+                    "apply": {"type": "boolean", "description": "true to write the previewed changes to the database"}
+                }),
+                &["path"],
+            ),
+        ),
+        tool(
             "fetch_art",
             "Look up album cover art online (MusicBrainz and the Cover Art Archive). With albumArtist and album, fetches that one album now. With missing: true, starts the background search for every album that has no cover (retryNone also searches again where an earlier search found nothing). With cancel: true, stops that search after the current album. With no arguments, returns progress and how many covers are saved. Refused while Online covers is off in the app; this tool does not turn that on. Music files are never written (images stay in the app data folder). Local art still wins for display. MusicBrainz is limited to about one request per second.",
             obj(
@@ -435,6 +480,12 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
         ),
         "list_output_devices" => ("GET", "/v1/devices".into(), None),
         "select_output_device" => ("POST", "/v1/devices/select".into(), body()),
+        "list_library" => ("GET", "/v1/library".into(), None),
+        "add_library_folder" => ("POST", "/v1/library/folders".into(), body()),
+        "remove_library_folder" => ("DELETE", "/v1/library/folders".into(), body()),
+        "scan_library" => ("POST", "/v1/library/scan".into(), body()),
+        "import_playlist" => ("POST", "/v1/playlists/import".into(), body()),
+        "import_itunes" => ("POST", "/v1/library/itunes".into(), body()),
         "fetch_art" => {
             if args.get("cancel").and_then(Value::as_bool).unwrap_or(false) {
                 ("POST", "/v1/art/cancel".into(), None)

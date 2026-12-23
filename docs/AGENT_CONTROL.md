@@ -50,7 +50,10 @@ tunecraft info current                    all fields of the playing track (or a 
 tunecraft rate current 4.5                0 to 5 in half steps; "none" clears
 tunecraft fav current [--off]
 tunecraft custom current 1 "mood: calm"   custom fields 1 to 4
+tunecraft library | library add <folder> | library remove <folder> | library scan | scan [folder]
 tunecraft playlist list | show <id|name> | create <name> [--query text] | add <id|name> <search>
+tunecraft playlist import <file.m3u8>
+tunecraft import-itunes <Library.xml> [--apply]
 tunecraft playlist create "Best of" --smart @rules.json
 tunecraft playlist rules <id|name> @rules.json | rename | delete
 tunecraft devices | devices select "Speakers (Realtek)" [--force]
@@ -82,7 +85,7 @@ Exit codes: 0 ok, 1 the app refused or failed, 2 the app cannot be found (not ru
 
 **Cursor** (`~/.cursor/mcp.json` or the project's `.cursor/mcp.json`): the same `mcpServers` block. For another data folder add `"env": { "TUNECRAFT_DATA_DIR": "..." }`.
 
-Tools (29): `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `set_shuffle`, `set_repeat`, `get_queue`, `queue_add`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
+Tools: `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `set_shuffle`, `set_repeat`, `get_queue`, `queue_add`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`, `list_library`, `add_library_folder`, `remove_library_folder`, `scan_library`, `import_playlist`, `import_itunes`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
 
 `fetch_art` looks up covers from MusicBrainz and the Cover Art Archive. With no arguments it returns progress. `albumArtist` and `album` fetch that album now. `missing: true` starts the background search for albums that have no cover (`retryNone` searches again where an earlier search found nothing). `cancel: true` stops that search after the current album. It is refused while Online covers is off in the app, and it does not turn that setting on. The same one-request-per-second MusicBrainz limit applies. Images are cached in the app data folder; music files are never written, and local art still wins for display.
 
@@ -121,6 +124,12 @@ Base `http://127.0.0.1:<port>/v1`, JSON in and out, `Authorization: Bearer <toke
 | GET `/art` | | whether Online covers is on, the job progress, and how many covers are saved, waiting, not found or rejected |
 | POST `/art/fetch` | `{"albumArtist","album"}` or `{"missing":true,"retryNone":false}` | look up one album now, or start the background search for albums with no cover |
 | POST `/art/cancel` | | stop that search after the album it is on |
+| GET `/library` | | configured folders and whether each is online; `folder` is the first one (old single-folder field) |
+| POST `/library/folders` | `{"path"}` optional `replace` | add a folder; `replace: true` keeps only that folder |
+| DELETE `/library/folders` | `{"path"}` | stop using a folder |
+| POST `/library/scan` | optional `{"folder"}` | scan every online folder; a given folder is added first |
+| POST `/playlists/import` | `{"path"}` | import an M3U/M3U8 file as a new manual playlist |
+| POST `/library/itunes` | `{"path","apply":false}` | preview an Apple Library.xml import; `apply: true` writes ratings, counts and playlists |
 
 `/art/fetch` returns 403 while Online covers is off (it does not turn the setting on), 404 when the named album is not in the library, and 409 when a search is already running. One album returns `{outcome, confidence, releaseId, hasLocal, status}` where `outcome` is `applied` (confident match, saved), `review` (likely match, waiting in the app) or `none`. A `missing` request returns immediately with `{started: true}`; poll `GET /art` for progress. MusicBrainz stays at about one request per second. Downloaded images stay in the app data folder. Music files are never written, and an album that already has local art still shows that art (`hasLocal: true`).
 
@@ -142,7 +151,7 @@ Rating is 0-100 (20 per star) inside rules. Text fields: title, artist, album_ar
 ## Not done yet
 
 - **OS media controls** (media keys, lock-screen and "now playing" panels: SMTC on Windows, MPRIS on Linux, Now Playing on macOS) are still on the roadmap.
-- No library scan, tag editing or file-organization endpoints yet; those need the preview and undo rules first.
+- No tag editing or file-organization endpoints yet; those need the preview and undo rules first.
 - "Play next" (insert after the current track) is not available; queue add appends.
 - The event stream is one-way and has no authentication beyond the same bearer token.
 - Playback endpoints open the sound card on first use, like the UI.

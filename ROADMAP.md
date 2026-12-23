@@ -18,10 +18,10 @@ Keep ratings, favorites, counts, custom fields and playlist membership when file
 - Still to do: a manual "these two files are the same song" link for re-encodes (needs acoustic fingerprinting, below).
 
 ## Phase 1 — MVP alpha (4–6 weeks, Windows first)
-- Library (done so far: ratings (stars, half-star capable), favorite and 4 custom fields in the database that survive rescans, column chooser, multi-column sort; one folder, background scan, folder watching that rescans on add, change and remove, SQLite + FTS5, incremental rescan, virtualized songs table, device choice with fallback to a non-HDMI output, play and skip counts): multiple folders, tolerate offline drives, import iTunes/Apple Music library XML (play counts, ratings, playlists)
-- Views (done so far: Songs table, virtualized album grid with cover art from embedded pictures or cover/folder/front images, instant search): column browser (Genre / Artist / Album), more cover file names, cover art for albums split across folders
+- Library (done: ratings (stars, half-star capable), favorite and 4 custom fields in the database that survive rescans, column chooser, multi-column sort; multiple folders, background scan, folder watching that rescans on add, change and remove, offline-drive tolerance, SQLite + FTS5, incremental rescan, virtualized songs table, device choice with fallback to a non-HDMI output, play and skip counts, import iTunes/Apple Music library XML (play counts, ratings, playlists) with a preview and confirm)
+- Views (done so far: Songs table, virtualized album grid with cover art from embedded pictures or cover/folder/front images, instant search, column browser (Genre / Artist / Album)): more cover file names, cover art for albums split across folders
 - Playback: gapless, queue, true shuffle, repeat, volume, output device choice, ReplayGain, media keys / system media controls, mini-player
-- Playlists (done so far: manual playlists with add, remove and reorder, smart playlists with a rule builder (AND/OR, sort, limit), M3U8 export): folders, M3U import, drag-and-drop reordering, a play queue
+- Playlists (done so far: manual playlists with add, remove, reorder and drag-and-drop, smart playlists with a rule builder (AND/OR, sort, limit), M3U8 export, M3U/M3U8 import): folders, a play queue
 - Tagging: single and multi-track edit, cover art, **plan → preview → confirm → undo** on every write
 - Polish: keyboard shortcuts, light/dark theme, restore session, ratings, play counts
 - Formats: MP3, FLAC, AAC/M4A, ALAC, Ogg Vorbis, Opus, WAV, AIFF

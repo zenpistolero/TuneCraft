@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 mod agent;
 mod albums;
+mod browser;
 mod onlineart;
 mod playlists;
 mod problems;
@@ -24,8 +25,11 @@ mod relink;
 mod source;
 
 pub use albums::{AlbumRow, ArtSource};
+pub use browser::BrowserFilter;
 pub use onlineart::{JobAlbum, OnlineArt};
-pub use playlists::{Op, PlaylistInfo, Rule, SmartRules, export_destination, to_m3u8};
+pub use playlists::{
+    Op, PlaylistInfo, Rule, SmartRules, export_destination, export_destination_in, to_m3u8,
+};
 pub use problems::{ProblemSync, ScanProblem};
 pub use relink::{PendingHash, Relink, RelinkLogRow};
 pub use source::Source;
@@ -189,6 +193,11 @@ const MIGRATIONS: &[&str] = &[
     -- inserted, so the next scan reads them anyway.
     UPDATE tracks SET mtime = 0
         WHERE path LIKE '%.wma' OR path LIKE '%.asf';",
+    "-- Column browser (Genre / Artist / Album) and filtered song lists. Case-insensitive so the
+    -- DISTINCT queries can use the indexes on a 75k-150k track library.
+    CREATE INDEX tracks_genre_nocase ON tracks (genre COLLATE NOCASE);
+    CREATE INDEX tracks_artist_nocase ON tracks (artist COLLATE NOCASE);
+    CREATE INDEX tracks_album_nocase ON tracks (album COLLATE NOCASE);",
 ];
 
 /// One track as read from a file (what the scanner stores).
@@ -444,6 +453,61 @@ impl Db {
     pub fn rebuild_index(&mut self) -> Result<(), String> {
         self.conn
             .execute("DELETE FROM tracks", [])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Drops index rows whose path is inside `root`. User data is kept and marked orphaned.
+    pub fn drop_tracks_under(&mut self, root: &str) -> Result<usize, String> {
+        let paths: Vec<String> = self
+            .known_files()?
+            .into_keys()
+            .filter(|p| crate::library::path_under(p, root))
+            .collect();
+        let n = paths.len();
+        if n > 0 {
+            self.apply(&[], &paths)?;
+        }
+        Ok(n)
+    }
+
+    /// Every stored path, used to match imported playlists.
+    pub fn all_paths(&self) -> Result<Vec<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path FROM tracks")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Tracks as (path, title, artist, album) for import matching.
+    pub fn match_index(&self) -> Result<Vec<crate::import::MatchRow>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, title, artist, album FROM tracks")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Sets play and skip counts (used by library import). Never writes to a music file.
+    pub fn set_play_counts(&self, path: &str, play: i64, skip: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO user_data (path, date_added) VALUES (?1, ?2)",
+                params![path, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE user_data SET play_count = ?2, skip_count = ?3 WHERE path = ?1",
+                params![path, play.max(0), skip.max(0)],
+            )
             .map(|_| ())
             .map_err(|e| e.to_string())
     }

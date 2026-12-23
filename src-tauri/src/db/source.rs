@@ -7,7 +7,8 @@ use rusqlite::types::Value;
 use serde::Deserialize;
 
 use super::albums::ALBUM_KEY;
-use super::{COLS, Db, SortKey, TrackRow, from_clause, order_by, row_to_track};
+use super::browser::{BrowserFilter, library_from};
+use super::{COLS, Db, SortKey, TrackRow, order_by, row_to_track};
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(
@@ -16,12 +17,18 @@ use super::{COLS, Db, SortKey, TrackRow, from_clause, order_by, row_to_track};
     rename_all_fields = "camelCase"
 )]
 pub enum Source {
-    /// The songs table: optional search and sort keys.
+    /// The songs table: optional search, sort keys, and column-browser filters.
     Library {
         #[serde(default)]
         search: String,
         #[serde(default)]
         sorts: Vec<SortKey>,
+        #[serde(default)]
+        genres: Vec<String>,
+        #[serde(default)]
+        artists: Vec<String>,
+        #[serde(default)]
+        albums: Vec<String>,
     },
     /// One album, in disc and track order.
     Album { album_artist: String, album: String },
@@ -48,12 +55,23 @@ fn es(e: rusqlite::Error) -> String {
 impl Db {
     fn source_sql(&self, source: &Source) -> Result<SourceSql, String> {
         Ok(match source {
-            Source::Library { search, sorts } => {
-                let (from, args) = from_clause(search);
+            Source::Library {
+                search,
+                sorts,
+                genres,
+                artists,
+                albums,
+            } => {
+                let (from, args) = library_from(&BrowserFilter {
+                    search: search.clone(),
+                    genres: genres.clone(),
+                    artists: artists.clone(),
+                    albums: albums.clone(),
+                });
                 SourceSql {
-                    from: from.to_string(),
+                    from,
                     order: order_by(sorts),
-                    args: args.into_iter().map(Value::Text).collect(),
+                    args,
                     extra: "",
                     cap: None,
                 }
@@ -144,7 +162,10 @@ mod tests {
                 sorts: vec![SortKey {
                     key: "title".into(),
                     desc: true
-                }]
+                }],
+                genres: vec![],
+                artists: vec![],
+                albums: vec![],
             }
         );
         let album: Source =

@@ -547,16 +547,24 @@ fn normal(p: &Path) -> String {
 /// Checks where a playlist export may go and returns the final file name (".m3u8" is added when
 /// missing). Refuses anything inside the music library folder.
 pub fn export_destination(dest: &Path, library: Option<&Path>) -> Result<PathBuf, String> {
+    match library {
+        Some(root) => export_destination_in(dest, &[root.to_path_buf()]),
+        None => export_destination_in(dest, &[]),
+    }
+}
+
+/// Same as [`export_destination`], refusing a write inside any of the configured library roots.
+pub fn export_destination_in(dest: &Path, libraries: &[PathBuf]) -> Result<PathBuf, String> {
     let mut dest = dest.to_path_buf();
     if dest.extension().is_none() {
         dest.set_extension("m3u8");
     }
-    if let Some(root) = library {
-        let parent = dest
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let folder = format!("{}/", normal(parent).trim_end_matches('/'));
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let folder = format!("{}/", normal(parent).trim_end_matches('/'));
+    for root in libraries {
         let root = format!("{}/", normal(root).trim_end_matches('/'));
         if folder.starts_with(&root) {
             return Err(
@@ -823,6 +831,9 @@ mod tests {
                 &Source::Library {
                     search: String::new(),
                     sorts: vec![],
+                    genres: vec![],
+                    artists: vec![],
+                    albums: vec![],
                 },
                 0,
             )
