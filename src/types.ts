@@ -86,6 +86,62 @@ export interface ScanSummary {
   elapsedMs: number;
   skippedOffline?: number;
 }
+export interface TagSnapshot {
+  title: string | null;
+  artist: string | null;
+  albumArtist: string | null;
+  album: string | null;
+  year: number | null;
+  trackNumber: number | null;
+  discNumber: number | null;
+  genre: string | null;
+  comment: string | null;
+}
+export interface CoverInfo {
+  present: boolean;
+  mime: string | null;
+  bytes: number;
+  hash: string | null;
+}
+export interface TrackPlan {
+  trackId: number;
+  path: string;
+  action: string;
+  skipReason: string | null;
+  before: TagSnapshot;
+  after: TagSnapshot;
+  coverBefore: CoverInfo;
+  coverAfter: CoverInfo;
+}
+export interface TagEditPlan {
+  id: string;
+  createdAt: number;
+  tracks: TrackPlan[];
+  writable: number;
+  skipped: number;
+  warnings: string[];
+}
+export interface TagApplyResult {
+  batchId: string;
+  planId: string;
+  written: number;
+  skipped: number;
+  errors: string[];
+  summary: string;
+}
+export interface TagUndoResult {
+  batchId: string;
+  restored: number;
+  errors: string[];
+}
+export interface TagBatchRow {
+  id: string;
+  planId: string | null;
+  createdAt: number;
+  summary: string;
+  status: string;
+  trackCount: number;
+}
 export interface ScanProblem {
   path: string;
   reason: string;

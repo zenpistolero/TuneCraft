@@ -21,7 +21,7 @@ Status: pre-alpha. The audio module works; modules marked *stub* contain only do
 │  coverart/ online covers (MusicBrainz + CAA)         (working, opt-in)     │
 │  db/       SQLite schema, migrations, FTS5, albums,                        │
 │            playlists, sources                        (working)             │
-│  tags/     read/write tags and cover art, plan+undo  (stub)                │
+│  tags/     read/write tags and cover art, plan+undo  (working)             │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -63,7 +63,7 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 
 - **Audio lives in Rust.** Decode with symphonia, resample with rubato, output with cpal. The device stays open between tracks so gapless joins are sample-accurate. The UI only sends commands ("play", "seek") and receives state events.
 - **The database is a cache of your files**, plus things files cannot hold (play counts, smart playlists). Deleting it never loses music. Tags live in the files. Database choice: SQLite via rusqlite (MIT) with FTS5 for search; the files and tags are the source of truth and the DB is a rebuildable index ([FORMATS.md](FORMATS.md)).
-- **Writes are planned.** The tag/organizer code produces a plan (list of intended changes), a preview, then applies it with backups and an undo journal.
+- **Writes are planned.** Tag and cover-art edits produce a `TagEditPlan` (per-file before/after, skipped files, plan id). The UI, HTTP API, CLI and MCP show that preview first. Apply requires the plan id and an explicit confirm. Before each file is changed, the prior tags and embedded pictures are journaled in SQLite. Writes copy the file to a temp name in the same folder, let lofty write the copy, then replace the original (Windows moves the original aside first). After a write the database is refreshed and the audio hash, ratings, counts, custom fields and playlist membership are kept. Undo restores the journaled tags and pictures.
 - **Big libraries.** The UI renders only visible rows (virtualization); sorting, filtering and search happen in SQLite/Rust.
 - **Portable.** No platform-specific code outside small, isolated modules (exclusive-mode output, media keys).
 

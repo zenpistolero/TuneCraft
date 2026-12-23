@@ -26,7 +26,7 @@ Off by default. In the app, click **Agent control** in the toolbar and tick **Al
 - Every request needs `Authorization: Bearer <token>` (compared in constant time). No token or a wrong one gets 401.
 - Requests carrying an `Origin` header (web pages) or a non-loopback `Host` header are refused, which blocks drive-by web pages and DNS rebinding.
 - Any program running as you can read `api.json`, so treat the token like a local password. Do not leave the API on if you do not use it.
-- Music files are never modified. Ratings, favorites and custom fields go to TuneCraft's database only.
+- Ratings, favorites and custom fields go to TuneCraft's database only. Tag and cover-art writes go through plan → preview → confirm → undo; apply is refused without a plan id and `"confirm": true`.
 - Playing on an HDMI / display output is refused unless a request says `"force": true` (see below).
 
 ## The tunecraft command
@@ -61,6 +61,10 @@ tunecraft fetch-art                       progress of online cover lookup
 tunecraft fetch-art --album "Kind of Blue" --artist "Miles Davis"
 tunecraft fetch-art --missing [--retry]   background search for albums with no cover
 tunecraft fetch-art --cancel
+tunecraft tags plan '{"ids":[1],"changes":{"title":"New"}}'
+tunecraft tags apply <planId> --confirm
+tunecraft tags undo [batchId]
+tunecraft tags history
 tunecraft events                          prints playback changes as JSON lines
 tunecraft mcp                             the MCP server (below)
 ```
@@ -85,7 +89,7 @@ Exit codes: 0 ok, 1 the app refused or failed, 2 the app cannot be found (not ru
 
 **Cursor** (`~/.cursor/mcp.json` or the project's `.cursor/mcp.json`): the same `mcpServers` block. For another data folder add `"env": { "TUNECRAFT_DATA_DIR": "..." }`.
 
-Tools: `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `set_shuffle`, `set_repeat`, `get_queue`, `queue_add`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`, `list_library`, `add_library_folder`, `remove_library_folder`, `scan_library`, `import_playlist`, `import_itunes`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
+Tools: `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `set_shuffle`, `set_repeat`, `get_queue`, `queue_add`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`, `list_library`, `add_library_folder`, `remove_library_folder`, `scan_library`, `import_playlist`, `import_itunes`, `plan_tags`, `apply_tags`, `undo_tags`, `tag_history`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
 
 `fetch_art` looks up covers from MusicBrainz and the Cover Art Archive. With no arguments it returns progress. `albumArtist` and `album` fetch that album now. `missing: true` starts the background search for albums that have no cover (`retryNone` searches again where an earlier search found nothing). `cancel: true` stops that search after the current album. It is refused while Online covers is off in the app, and it does not turn that setting on. The same one-request-per-second MusicBrainz limit applies. Images are cached in the app data folder; music files are never written, and local art still wins for display.
 
@@ -130,6 +134,10 @@ Base `http://127.0.0.1:<port>/v1`, JSON in and out, `Authorization: Bearer <toke
 | POST `/library/scan` | optional `{"folder"}` | scan every online folder; a given folder is added first |
 | POST `/playlists/import` | `{"path"}` | import an M3U/M3U8 file as a new manual playlist |
 | POST `/library/itunes` | `{"path","apply":false}` | preview an Apple Library.xml import; `apply: true` writes ratings, counts and playlists |
+| POST `/tags/plan` | `{"ids" or "paths", "changes", "cover"?}` | preview tag/cover edits; omitted fields stay unchanged, `null` clears; returns a plan id and per-track diffs |
+| POST `/tags/apply` | `{"planId","confirm":true}` | write a previewed plan; refused unless `confirm` is true |
+| POST `/tags/undo` | `{"batchId"?}` | restore the prior tags and covers of a batch (latest applied batch if omitted) |
+| GET `/tags/history` | `limit` | recent applied and undone tag-edit batches |
 
 `/art/fetch` returns 403 while Online covers is off (it does not turn the setting on), 404 when the named album is not in the library, and 409 when a search is already running. One album returns `{outcome, confidence, releaseId, hasLocal, status}` where `outcome` is `applied` (confident match, saved), `review` (likely match, waiting in the app) or `none`. A `missing` request returns immediately with `{started: true}`; poll `GET /art` for progress. MusicBrainz stays at about one request per second. Downloaded images stay in the app data folder. Music files are never written, and an album that already has local art still shows that art (`hasLocal: true`).
 
@@ -151,7 +159,7 @@ Rating is 0-100 (20 per star) inside rules. Text fields: title, artist, album_ar
 ## Not done yet
 
 - **OS media controls** (media keys, lock-screen and "now playing" panels: SMTC on Windows, MPRIS on Linux, Now Playing on macOS) are still on the roadmap.
-- No tag editing or file-organization endpoints yet; those need the preview and undo rules first.
+- File-organization endpoints (rename, move, delete) are not built yet; they will use the same preview and undo rules as tag editing.
 - "Play next" (insert after the current track) is not available; queue add appends.
 - The event stream is one-way and has no authentication beyond the same bearer token.
 - Playback endpoints open the sound card on first use, like the UI.

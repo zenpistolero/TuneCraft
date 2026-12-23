@@ -10,7 +10,7 @@ A familiar iTunes-style app without the bloat.
 > `tunecraft problems`. You can rate tracks (half stars), mark favorites, fill four custom
 > fields, pick columns and sort by several columns, build manual and smart playlists (export them as M3U8), and play
 > and skip counts are tracked. Playlists can be reordered by drag-and-drop, imported from M3U/M3U8, and ratings and playlists can be imported from an Apple Music Library.xml after a preview. Ratings, counts and playlist entries follow a file when it is moved or renamed, even
-> across tag edits (matched by a hash of the audio data). Tag editing comes next. See [ROADMAP.md](ROADMAP.md).
+> across tag edits (matched by a hash of the audio data). You can edit tags and cover art on one track or a selection: every write is planned, previewed, confirmed, and can be undone. See [ROADMAP.md](ROADMAP.md).
 
 ## Goals
 
@@ -38,7 +38,7 @@ Reading your library is always safe. Writing is always explicit.
 |---|---|
 | App shell | [Tauri 2](https://tauri.app) (Rust) |
 | Audio decode / resample / output | symphonia / rubato / cpal |
-| Tags | lofty (read-only for now) |
+| Tags | lofty (read, and write through plan → preview → confirm → undo) |
 | Library database | SQLite via rusqlite (FTS5) |
 | Cover art thumbnails | image (jpeg, png, bmp, gif, webp) |
 | Online covers (off by default) | MusicBrainz and the Cover Art Archive via ureq (HTTP, rustls) and strsim |

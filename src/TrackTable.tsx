@@ -78,9 +78,10 @@ export interface TableProps {
   onError: (e: unknown) => void;
   /** Library roots that are currently unreachable; matching rows are marked offline. */
   offlineRoots?: string[];
+  onEditTags?: (tracks: Track[]) => void;
 }
 
-export function TrackTable({ base, reloadTick, status, playlists, manualId, onAdd, onChanged, onError, offlineRoots = [] }: TableProps) {
+export function TrackTable({ base, reloadTick, status, playlists, manualId, onAdd, onChanged, onError, offlineRoots = [], onEditTags }: TableProps) {
   const [columns, setColumns] = useState<string[]>(() =>
     load("tc.columns", DEFAULT_COLUMNS, (v) => Array.isArray(v) && v.length > 0 && v.every((k) => colKeys.has(k))),
   );
@@ -91,6 +92,7 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
   const [tick, setTick] = useState(0);
   const [, setPageTick] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
   const [editing, setEditing] = useState<{ path: string; slot: number; text: string } | null>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dropAt, setDropAt] = useState<number | null>(null);
@@ -127,6 +129,7 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
 
   useEffect(() => {
     setSelected(null);
+    setPicked(new Set());
     setEditing(null);
   }, [sourceKey]);
 
@@ -189,6 +192,33 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
   };
 
   const sel = rowAt(selected);
+  const pickedTracks = () =>
+    [...picked]
+      .sort((a, b) => a - b)
+      .map((i) => rowAt(i))
+      .filter((t): t is Track => !!t);
+  const clickRow = (index: number, e: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
+    if (e.shiftKey && selected !== null) {
+      const from = Math.min(selected, index);
+      const to = Math.max(selected, index);
+      const next = new Set<number>();
+      for (let i = from; i <= to; i++) next.add(i);
+      setPicked(next);
+      setSelected(index);
+      return;
+    }
+    if (e.metaKey || e.ctrlKey) {
+      const next = new Set(picked);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      setPicked(next);
+      setSelected(index);
+      return;
+    }
+    setPicked(new Set([index]));
+    setSelected(selected === index && picked.size === 1 ? null : index);
+    if (selected === index && picked.size === 1) setPicked(new Set());
+  };
   const removeSelected = () => {
     if (manualId === null || sel?.position == null) return;
     invoke("playlist_remove", { id: manualId, positions: [sel.position] })
@@ -315,7 +345,20 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
             ))}
           </div>
         </details>
-        <select value="" disabled={!sel || manual.length === 0} onChange={(e) => sel && addTo(e.target.value, { paths: [sel.path] })}>
+        <button
+          disabled={!onEditTags || picked.size === 0}
+          onClick={() => onEditTags && onEditTags(pickedTracks())}
+        >
+          Edit Tags…
+        </button>
+        <select
+          value=""
+          disabled={picked.size === 0 || manual.length === 0}
+          onChange={(e) => {
+            const paths = pickedTracks().map((t) => t.path);
+            if (paths.length) addTo(e.target.value, { paths });
+          }}
+        >
           <option value="">{manual.length === 0 ? "No playlists yet" : "Add selected to…"}</option>
           {manual.map((p) => (
             <option key={p.id} value={p.id}>
@@ -368,7 +411,7 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
                 className={
                   "row body" +
                   (playing ? " playing" : "") +
-                  (selected === v.index ? " selected" : "") +
+                  (picked.has(v.index) || selected === v.index ? " selected" : "") +
                   (offline ? " offline" : "") +
                   (dropAt === v.index ? " drop-target" : "")
                 }
@@ -396,7 +439,7 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
                   setDragFrom(null);
                   setDropAt(null);
                 }}
-                onClick={() => setSelected(selected === v.index ? null : v.index)}
+                onClick={(e) => clickRow(v.index, e)}
                 onDoubleClick={() => run("source_play", { source, offset: v.index })}
                 title={offline ? "This file is on an offline drive" : undefined}
               >

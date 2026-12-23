@@ -23,6 +23,7 @@ mod playlists;
 mod problems;
 mod relink;
 mod source;
+mod tags;
 
 pub use albums::{AlbumRow, ArtSource};
 pub use browser::BrowserFilter;
@@ -33,6 +34,7 @@ pub use playlists::{
 pub use problems::{ProblemSync, ScanProblem};
 pub use relink::{PendingHash, Relink, RelinkLogRow};
 pub use source::Source;
+pub use tags::TagBatchRow;
 
 /// Migration N (0-based) upgrades the schema from version N to N+1. Never edit one that has
 /// shipped; add a new one.
@@ -198,6 +200,31 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX tracks_genre_nocase ON tracks (genre COLLATE NOCASE);
     CREATE INDEX tracks_artist_nocase ON tracks (artist COLLATE NOCASE);
     CREATE INDEX tracks_album_nocase ON tracks (album COLLATE NOCASE);",
+    "-- Tag and cover-art edits: a plan is the preview, a batch is an applied write, and the
+    -- undo rows keep the prior tags and embedded pictures so the batch can be reversed.
+    CREATE TABLE tag_plans (
+        id TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        plan_json TEXT NOT NULL,
+        applied INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE tag_batches (
+        id TEXT PRIMARY KEY,
+        plan_id TEXT,
+        created_at INTEGER NOT NULL,
+        summary TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('applied', 'undone')),
+        track_count INTEGER NOT NULL
+    );
+    CREATE TABLE tag_undo (
+        batch_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        prior_json TEXT NOT NULL,
+        prior_pictures BLOB,
+        prior_pictures_hash TEXT,
+        PRIMARY KEY (batch_id, path)
+    );
+    CREATE INDEX tag_batches_created ON tag_batches (created_at DESC);",
 ];
 
 /// One track as read from a file (what the scanner stores).

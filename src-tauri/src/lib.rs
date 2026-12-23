@@ -15,7 +15,7 @@
 //! - [stats]: play and skip counting
 //! - [watch]: folder watching that triggers incremental rescans
 //! - [settings]: small JSON settings in the app data directory
-//! - [tags]: tag and cover-art writing with plan + undo (stub)
+//! - [tags]: tag and cover-art writing with plan + undo
 
 mod api;
 pub mod art;
@@ -1106,6 +1106,34 @@ fn playlist_export(app: State<App>, id: i64, dest: String) -> Result<String, Str
     Ok(dest.display().to_string())
 }
 
+/// Builds a tag/cover edit plan (preview only; music files are not written).
+#[tauri::command]
+fn tags_plan(app: State<App>, request: tags::PlanRequest) -> Result<tags::TagEditPlan, String> {
+    tags::plan(&app.db()?, &request)
+}
+
+/// Writes a previously previewed tag plan. `confirm` must be true.
+#[tauri::command]
+fn tags_apply(
+    app: State<App>,
+    plan_id: String,
+    confirm: bool,
+) -> Result<tags::ApplyResult, String> {
+    tags::apply(&mut app.db()?, &plan_id, confirm)
+}
+
+/// Restores tags and covers from a batch. Empty `batch_id` undoes the latest applied batch.
+#[tauri::command]
+fn tags_undo(app: State<App>, batch_id: Option<String>) -> Result<tags::UndoResult, String> {
+    tags::undo(&mut app.db()?, batch_id.as_deref())
+}
+
+/// Recent tag-edit batches, newest first.
+#[tauri::command]
+fn tags_history(app: State<App>, limit: Option<i64>) -> Result<Vec<db::TagBatchRow>, String> {
+    tags::history(&app.db()?, limit.unwrap_or(50))
+}
+
 /// Sets a track's rating, 0-100 (20 per star, 10 per half star); None clears it.
 /// Stored in the database only; the file's tags are never changed.
 #[tauri::command]
@@ -1290,6 +1318,10 @@ pub fn run() {
             set_rating,
             set_favorite,
             set_custom,
+            tags_plan,
+            tags_apply,
+            tags_undo,
+            tags_history,
             coverart::set_online_art,
             coverart::cover_album_info,
             coverart::cover_search,
