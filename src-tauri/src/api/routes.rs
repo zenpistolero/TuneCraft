@@ -4,7 +4,7 @@
 //! Ratings are exchanged as stars (0 to 5 in half steps); the database keeps 0-100.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -105,6 +105,7 @@ fn route(app: &App, req: &Req) -> R {
         ("POST", ["tracks", t, "custom", n]) => set_custom(app, t, Some(n), b),
         ("GET", ["playlists"]) => Ok(json!({ "playlists": app.db()?.list_playlists()? })),
         ("POST", ["playlists"]) => playlist_create(app, b),
+        ("POST", ["playlists", "import"]) => playlist_import(app, b),
         ("GET", ["playlists", id]) => playlist_get(app, id),
         ("POST" | "PATCH", ["playlists", id]) => playlist_edit(app, id, b),
         ("DELETE", ["playlists", id]) => {
@@ -125,6 +126,11 @@ fn route(app: &App, req: &Req) -> R {
             app.db()?.playlist_remove(num(id)?, &positions)?;
             ok()
         }
+        ("GET", ["library"]) => library_get(app),
+        ("POST", ["library", "folders"]) => library_add(app, b),
+        ("DELETE", ["library", "folders"]) => library_remove(app, b),
+        ("POST", ["library", "scan"]) => library_scan(app, b),
+        ("POST", ["library", "itunes"]) => itunes_import(app, b),
         ("GET", ["devices"]) => devices(app),
         ("POST", ["devices", "select"]) => select_device(app, b),
         ("GET", ["art"]) => art_status(app),
@@ -256,6 +262,9 @@ pub fn selector_paths(db: &Db, b: &Value) -> Result<Vec<String>, ApiErr> {
             Source::Library {
                 search: q.to_string(),
                 sorts: parse_sorts(b.get("sort"))?,
+                genres: vec![],
+                artists: vec![],
+                albums: vec![],
             }
         } else if let Some(album) = b.get("album") {
             let (artist, name) = match album {
@@ -457,6 +466,16 @@ fn queue_add(app: &App, b: &Value) -> R {
 
 // ----- library -----
 
+fn split_filter(v: Option<&String>) -> Vec<String> {
+    v.map(|s| {
+        s.split('\u{1f}')
+            .map(str::to_string)
+            .filter(|p| !p.is_empty() || s.contains('\u{1f}'))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 fn page_args(q: &HashMap<String, String>) -> (i64, i64) {
     let limit = q
         .get("limit")
@@ -479,6 +498,9 @@ fn search(app: &App, q: &HashMap<String, String>) -> R {
             .get("sort")
             .map(|s| sorts_from_text(s))
             .unwrap_or_default(),
+        genres: split_filter(q.get("genre")),
+        artists: split_filter(q.get("artist")),
+        albums: split_filter(q.get("album")),
     };
     let db = app.db()?;
     Ok(json!({
@@ -506,6 +528,80 @@ fn problems(app: &App, q: &HashMap<String, String>) -> R {
         "offset": offset,
         "problems": db.scan_problems(&reason, offset, limit)?,
     }))
+}
+
+fn library_get(app: &App) -> R {
+    Ok(json!({
+        "folders": app.library_status(),
+        "folder": app.library_folders().into_iter().next(),
+    }))
+}
+
+fn library_add(app: &App, b: &Value) -> R {
+    let path = folder_arg(b)?;
+    // Keep the old single-folder field working: adding replaces nothing, it appends.
+    if b.get("replace").and_then(Value::as_bool).unwrap_or(false) {
+        for existing in app.library_folders() {
+            let _ = app.remove_library_folder(&existing);
+        }
+    }
+    Ok(json!({ "ok": true, "folders": app.add_library_folder(&path)? }))
+}
+
+fn library_remove(app: &App, b: &Value) -> R {
+    let path = folder_arg(b)?;
+    Ok(json!({ "ok": true, "folders": app.remove_library_folder(&path)? }))
+}
+
+fn library_scan(app: &App, b: &Value) -> R {
+    if let Some(folder) = b
+        .get("folder")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        app.add_library_folder(folder)?;
+    }
+    if app.library_folders().is_empty() {
+        return Err(err(400, "no library folder chosen"));
+    }
+    let summary = app.scan_configured(&|_| {})?;
+    serde_json::to_value(summary).map_err(ser)
+}
+
+fn folder_arg(b: &Value) -> Result<String, ApiErr> {
+    b.get("path")
+        .or_else(|| b.get("folder"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| err(400, "path is required"))
+}
+
+fn playlist_import(app: &App, b: &Value) -> R {
+    let path = b
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| err(400, "path is required"))?;
+    let summary = crate::import::m3u::import_m3u(&app.db()?, Path::new(path))?;
+    serde_json::to_value(summary).map_err(ser)
+}
+
+fn itunes_import(app: &App, b: &Value) -> R {
+    let path = b
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| err(400, "path is required"))?;
+    let apply = b.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    let db = app.db()?;
+    let summary = if apply {
+        crate::import::itunes::apply(&db, Path::new(path))?
+    } else {
+        crate::import::itunes::preview(&db, Path::new(path))?
+    };
+    let mut v = serde_json::to_value(summary).map_err(ser)?;
+    v["applied"] = json!(apply);
+    Ok(v)
 }
 
 fn albums(app: &App, q: &HashMap<String, String>) -> R {

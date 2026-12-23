@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { AgentPanel } from "./AgentPanel";
 import { AlbumGrid, forgetMissingThumbs } from "./AlbumGrid";
+import { ColumnBrowser, emptyBrowser, type BrowserSel } from "./ColumnBrowser";
 import { CoverBar, CoverFinder } from "./CoverArt";
 import { SmartEditor } from "./SmartEditor";
 import { TrackTable } from "./TrackTable";
@@ -15,6 +16,8 @@ import type {
   AlbumRow,
   AppInfo,
   AudioDevice,
+  ItunesPreview,
+  M3uImport,
   PlayerStatus,
   PlaylistInfo,
   ScanProgress,
@@ -41,7 +44,10 @@ const ALBUM_SORTS: [string, string][] = [
 ];
 
 function App() {
-  const [settings, setSettings] = useState<Settings>({ audioDevice: null, libraryFolder: null, onlineArt: false });
+  const [settings, setSettings] = useState<Settings>({ audioDevice: null, libraryFolder: null, libraryFolders: [], onlineArt: false });
+  const [browser, setBrowser] = useState<BrowserSel>(emptyBrowser);
+  const [showBrowser, setShowBrowser] = useState(() => localStorage.getItem("tc.browser") === "1");
+  const [itunesPreview, setItunesPreview] = useState<{ path: string; preview: ItunesPreview } | null>(null);
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [showAgent, setShowAgent] = useState(false);
   const [searchInput, setSearchInput] = useState("");
@@ -132,7 +138,8 @@ function App() {
         setMessage(
           s.filesFound + " files: " + s.added + " added, " + s.updated + " updated, " +
             s.removed + " removed, " + s.failed + " skipped, " + s.problems +
-            " problem files (" + (s.elapsedMs / 1000).toFixed(1) + " s)",
+            " problem files (" + (s.elapsedMs / 1000).toFixed(1) + " s)" +
+            (s.skippedOffline ? ", " + s.skippedOffline + " folder(s) offline" : ""),
         );
         setProblemCount(s.problems);
         setReloadTick((t) => t + 1);
@@ -179,18 +186,57 @@ function App() {
     setReloadTick((t) => t + 1);
   };
 
+  const folders = settings.libraryFolders?.length ? settings.libraryFolders : settings.libraryFolder ? [settings.libraryFolder] : [];
+  const roots = info.libraryRoots ?? folders.map((path) => ({ path, online: true }));
+  const offlineRoots = roots.filter((r) => !r.online);
   const chooseFolder = async () => {
-    const picked = await open({ directory: true, multiple: false, defaultPath: settings.libraryFolder ?? undefined });
-    if (typeof picked === "string") setSettings({ ...settings, libraryFolder: picked });
+    const picked = await open({ directory: true, multiple: false, defaultPath: folders[0] ?? undefined });
+    if (typeof picked === "string") {
+      invoke<Settings>("add_library_folder", { folder: picked })
+        .then(() => invoke<Settings>("get_settings").then(setSettings))
+        .catch(fail);
+    }
   };
   const scan = () => {
-    if (!settings.libraryFolder) return;
+    if (folders.length === 0) return;
     setMessage(null);
     setProgress({ phase: "walking", done: 0, total: 0 });
-    invoke("start_scan", { folder: settings.libraryFolder }).catch((e) => {
+    invoke("start_scan", { folder: null }).catch((e) => {
       setProgress(null);
       fail(e);
     });
+  };
+  const importM3u = async () => {
+    const picked = await open({ multiple: false, filters: [{ name: "Playlist", extensions: ["m3u", "m3u8"] }] });
+    if (typeof picked !== "string") return;
+    invoke<M3uImport>("playlist_import_m3u", { path: picked })
+      .then((r) => {
+        setMessage("Imported " + r.name + ": " + r.matched + " matched, " + r.unmatched + " unmatched");
+        refreshPlaylists();
+        if (r.playlistId) goto({ kind: "playlist", id: r.playlistId });
+      })
+      .catch(fail);
+  };
+  const importItunes = async () => {
+    const picked = await open({ multiple: false, filters: [{ name: "Apple Library", extensions: ["xml"] }] });
+    if (typeof picked !== "string") return;
+    invoke<ItunesPreview>("itunes_preview", { path: picked })
+      .then((preview) => setItunesPreview({ path: picked, preview }))
+      .catch(fail);
+  };
+  const applyItunes = () => {
+    if (!itunesPreview) return;
+    invoke<ItunesPreview>("itunes_apply", { path: itunesPreview.path })
+      .then((r) => {
+        setItunesPreview(null);
+        setMessage(
+          "Imported Apple library: " + r.matched + " tracks matched, " + r.ratings + " ratings, " +
+            r.playlists.length + " playlists",
+        );
+        setReloadTick((t) => t + 1);
+        refreshPlaylists();
+      })
+      .catch(fail);
   };
   const chooseDevice = (name: string) => {
     const value = name === "" ? null : name;
@@ -242,7 +288,7 @@ function App() {
       ? { kind: "album", albumArtist: view.albumArtist, album: view.album }
       : view.kind === "playlist"
         ? { kind: "playlist", id: view.id }
-        : { kind: "library", search, sorts: [] };
+        : { kind: "library", search, sorts: [], genres: browser.genres, artists: browser.artists, albums: browser.albums };
   const tableKey =
     view.kind === "songs"
       ? "songs"
@@ -378,16 +424,24 @@ function App() {
       <div className="main">
         <nav className="side">
           <div className="library">
-            <button type="button" onClick={chooseFolder}>Choose folder…</button>
-            <span className="folder" title={settings.libraryFolder ?? ""}>
-              {settings.libraryFolder ?? "No library folder chosen"}
-            </span>
+            <button type="button" onClick={chooseFolder}>Add folder…</button>
+            {roots.length === 0 && <span className="folder">No library folder chosen</span>}
+            {roots.map((r) => (
+              <span key={r.path} className={"folder" + (r.online ? "" : " offline")} title={r.path}>
+                {r.path}{r.online ? "" : " (offline)"}
+              </span>
+            ))}
             {info.watching && (
               <span className="watching" title="New, changed and removed files are picked up automatically">
                 ● watching
               </span>
             )}
-            <button type="button" onClick={scan} disabled={!settings.libraryFolder || progress !== null}>
+            {offlineRoots.length > 0 && (
+              <span className="warn" title="Tracks on an offline drive stay in the library until the drive is back">
+                {offlineRoots.length} folder{offlineRoots.length === 1 ? "" : "s"} offline
+              </span>
+            )}
+            <button type="button" onClick={scan} disabled={folders.length === 0 || progress !== null}>
               Scan
             </button>
             {problemCount > 0 && (
@@ -406,6 +460,9 @@ function App() {
             </button>
             <button onClick={() => newPlaylist(true)} title="New smart playlist">
               ✦+
+            </button>
+            <button onClick={importM3u} title="Import M3U/M3U8">
+              ↧
             </button>
           </div>
           {playlists.map((p) => (
@@ -501,8 +558,29 @@ function App() {
             </>
           )}
 
+          {view.kind === "songs" && (
+            <div className="viewbar">
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={showBrowser}
+                  onChange={(e) => {
+                    setShowBrowser(e.target.checked);
+                    localStorage.setItem("tc.browser", e.target.checked ? "1" : "0");
+                  }}
+                />
+                Column browser
+              </label>
+              <button type="button" onClick={importItunes}>Import Apple library…</button>
+            </div>
+          )}
+          {view.kind === "songs" && showBrowser && (
+            <ColumnBrowser search={search} sel={browser} reloadTick={reloadTick} onChange={setBrowser} onError={fail} />
+          )}
+
           {(view.kind === "songs" || view.kind === "album" || (view.kind === "playlist" && current)) && (
             <TrackTable
+              offlineRoots={offlineRoots.map((r) => r.path)}
               key={tableKey}
               base={base}
               reloadTick={reloadTick}
@@ -528,6 +606,29 @@ function App() {
         />
       )}
 
+      {itunesPreview && (
+        <div className="modal-backdrop" onClick={() => setItunesPreview(null)}>
+          <div className="modal" role="dialog" aria-label="Import Apple library" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h2>Import Apple library</h2>
+              <button onClick={() => setItunesPreview(null)}>Close</button>
+            </div>
+            <p>
+              {itunesPreview.preview.matched} of {itunesPreview.preview.tracksInFile} tracks matched
+              ({itunesPreview.preview.unmatched} unmatched). {itunesPreview.preview.ratings} ratings,{" "}
+              {itunesPreview.preview.playCounts} play counts, {itunesPreview.preview.skipCounts} skip counts.
+            </p>
+            <p>{itunesPreview.preview.playlists.length} user playlist(s) will be created. Music files are not changed.</p>
+            {itunesPreview.preview.skippedPlaylists.length > 0 && (
+              <p className="muted">Skipped built-in or smart playlists: {itunesPreview.preview.skippedPlaylists.join(", ")}</p>
+            )}
+            <div className="ff-buttons">
+              <button className="primary" onClick={applyItunes}>Apply</button>
+              <button onClick={() => setItunesPreview(null)}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
       {showProblems && <Problems onClose={() => setShowProblems(false)} />}
       {showSettings && (
         <SettingsDialog

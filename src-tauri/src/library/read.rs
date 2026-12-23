@@ -279,8 +279,74 @@ fn wrong_ext(ext: &str, real: Container) -> Note {
 }
 
 fn finish(track: Option<Track>, notes: Vec<Note>) -> Outcome {
+    let track = track.map(|mut t| {
+        apply_filename_title(&mut t);
+        fill_wav_if_needed(&mut t);
+        t
+    });
     let problem = join_notes(&notes);
     Outcome { track, problem }
+}
+
+/// When the title is the file stem, strip a leading track (and disc) number and fill those
+/// fields if the tags left them empty.
+fn apply_filename_title(track: &mut Track) {
+    let path = Path::new(&track.path);
+    let Some(stem) = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    if !super::filename::title_is_filename(track.title.as_deref(), &stem) {
+        return;
+    }
+    let parsed = super::filename::parse_filename_title(&stem);
+    if !parsed.title.is_empty() {
+        track.title = Some(parsed.title);
+    }
+    if track.track_no.is_none() {
+        track.track_no = parsed.track_no;
+    }
+    if track.disc_no.is_none() {
+        track.disc_no = parsed.disc_no;
+    }
+}
+
+/// WAV duration from `fmt `/`data` when lofty or the decoder left it empty.
+fn fill_wav_if_needed(track: &mut Track) {
+    let path = Path::new(&track.path);
+    let wav_named = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    let wav_codec = track
+        .codec
+        .as_deref()
+        .is_some_and(|c| c.eq_ignore_ascii_case("wav"));
+    if !wav_named && !wav_codec {
+        return;
+    }
+    if track.duration_ms.unwrap_or(0) > 0 && track.sample_rate.is_some() && track.channels.is_some()
+    {
+        return;
+    }
+    let Some(info) = super::wav::wav_info(path) else {
+        return;
+    };
+    if track.duration_ms.unwrap_or(0) == 0 {
+        track.duration_ms = info.duration_ms;
+    }
+    if track.sample_rate.is_none() {
+        track.sample_rate = info.sample_rate;
+    }
+    if track.channels.is_none() {
+        track.channels = info.channels;
+    }
+    if track.bit_depth.is_none() {
+        track.bit_depth = info.bit_depth;
+    }
 }
 
 fn take_notes(notes: &mut Vec<Note>) -> Vec<Note> {
@@ -443,7 +509,12 @@ fn fill_from_decoder(track: &mut Track, path: &Path, kind: Container) -> bool {
         return false;
     };
     if track.duration_ms.unwrap_or(0) == 0 {
-        track.duration_ms = bits.duration_ms;
+        track.duration_ms = bits.duration_ms.or_else(|| {
+            path.extension()
+                .and_then(|e| e.to_str())
+                .filter(|e| e.eq_ignore_ascii_case("wav"))
+                .and_then(|_| super::wav::wav_duration_ms(path))
+        });
     }
     if track.sample_rate.is_none() {
         track.sample_rate = bits.sample_rate;

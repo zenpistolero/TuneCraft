@@ -145,6 +145,33 @@ enum Cmd {
     Events,
     /// Run the MCP (Model Context Protocol) server on stdin/stdout
     Mcp,
+    /// Library folders: list, add, remove, or scan
+    Library {
+        #[command(subcommand)]
+        cmd: Option<LibraryCmd>,
+    },
+    /// Scan every online library folder (same as `library scan`)
+    Scan {
+        /// Also add this folder first (keeps the old single-folder habit)
+        folder: Option<String>,
+    },
+    /// Preview or apply an Apple Music / iTunes Library.xml import
+    ImportItunes {
+        path: String,
+        /// Apply after showing the preview (without this flag only the preview is printed)
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum LibraryCmd {
+    /// Add a music folder
+    Add { folder: String },
+    /// Stop using a music folder (tracks under it leave the index; history is kept)
+    Remove { folder: String },
+    /// Scan every online folder
+    Scan,
 }
 
 #[derive(clap::Args, Debug, Default)]
@@ -209,6 +236,10 @@ enum PlaylistCmd {
     },
     Delete {
         playlist: String,
+    },
+    /// Import an M3U or M3U8 file as a new manual playlist
+    Import {
+        path: String,
     },
 }
 
@@ -644,6 +675,23 @@ fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
                 Box::new(|v, o| print_track(v, o)),
             )
         }
+        Cmd::Library { cmd } => return library_cmd(cli, cmd.as_ref(), api, out),
+        Cmd::Scan { folder } => {
+            let body = folder.as_ref().map(|f| json!({ "folder": f }));
+            (
+                ok(api, "POST", "/v1/library/scan", body)?,
+                Box::new(|v, o| print_scan(v, o)),
+            )
+        }
+        Cmd::ImportItunes { path, apply } => (
+            ok(
+                api,
+                "POST",
+                "/v1/library/itunes",
+                Some(json!({ "path": path, "apply": apply })),
+            )?,
+            Box::new(|v, o| print_itunes(v, o)),
+        ),
         Cmd::Playlist { cmd } => return playlist(cli, cmd, api, out),
         Cmd::Devices {
             cmd: None | Some(DeviceCmd::List),
@@ -880,6 +928,12 @@ fn playlist(
             &format!("/v1/playlists/{}", playlist_id(api, playlist)?),
             None,
         )?,
+        PlaylistCmd::Import { path } => ok(
+            api,
+            "POST",
+            "/v1/playlists/import",
+            Some(json!({ "path": path })),
+        )?,
     };
     if cli.json {
         return writeln!(out, "{reply}").map_err(w);
@@ -908,9 +962,93 @@ fn playlist(
             writeln!(out, "created playlist {}", reply["id"]).map_err(w)?
         }
         PlaylistCmd::Add { .. } => writeln!(out, "added {} track(s)", reply["added"]).map_err(w)?,
+        PlaylistCmd::Import { .. } => {
+            writeln!(
+                out,
+                "imported playlist {}: {} matched, {} unmatched",
+                reply["playlistId"], reply["matched"], reply["unmatched"]
+            )
+            .map_err(w)?;
+        }
         _ => writeln!(out, "ok").map_err(w)?,
     }
     Ok(())
+}
+
+fn library_cmd(
+    cli: &Cli,
+    cmd: Option<&LibraryCmd>,
+    api: &dyn Api,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let w = |e: std::io::Error| e.to_string();
+    let reply = match cmd {
+        None => ok(api, "GET", "/v1/library", None)?,
+        Some(LibraryCmd::Add { folder }) => ok(
+            api,
+            "POST",
+            "/v1/library/folders",
+            Some(json!({ "path": folder })),
+        )?,
+        Some(LibraryCmd::Remove { folder }) => ok(
+            api,
+            "DELETE",
+            "/v1/library/folders",
+            Some(json!({ "path": folder })),
+        )?,
+        Some(LibraryCmd::Scan) => ok(api, "POST", "/v1/library/scan", None)?,
+    };
+    if cli.json {
+        return writeln!(out, "{reply}").map_err(w);
+    }
+    match cmd {
+        Some(LibraryCmd::Scan) => print_scan(&reply, out).map_err(w),
+        _ => {
+            for f in reply["folders"].as_array().into_iter().flatten() {
+                writeln!(
+                    out,
+                    "{}{}",
+                    f["path"].as_str().unwrap_or("?"),
+                    if f["online"] == false {
+                        "  (offline)"
+                    } else {
+                        ""
+                    }
+                )
+                .map_err(w)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn print_scan(v: &Value, o: &mut dyn Write) -> std::io::Result<()> {
+    writeln!(
+        o,
+        "{} files: {} added, {} updated, {} removed, {} skipped, {} offline folder(s)",
+        v["filesFound"], v["added"], v["updated"], v["removed"], v["failed"], v["skippedOffline"]
+    )
+}
+
+fn print_itunes(v: &Value, o: &mut dyn Write) -> std::io::Result<()> {
+    writeln!(
+        o,
+        "{}: {} matched, {} unmatched, {} ratings, {} playlists{}",
+        if v["applied"] == true {
+            "applied"
+        } else {
+            "preview"
+        },
+        v["matched"],
+        v["unmatched"],
+        v["ratings"],
+        v["playlists"].as_array().map(|a| a.len()).unwrap_or(0),
+        if v["applied"] == true {
+            ""
+        } else {
+            " (run again with --apply to write)"
+        }
+    )
 }
 
 fn main() -> ExitCode {
@@ -1028,6 +1166,15 @@ mod tests {
             ])
             .0,
             vec!["GET /v1/search?q=miles%20davis&limit=5&sort=-year "]
+        );
+        assert_eq!(run_args(&["library"]).0, vec!["GET /v1/library "]);
+        assert_eq!(
+            run_args(&["scan", "/music"]).0,
+            vec![r#"POST /v1/library/scan {"folder":"/music"}"#]
+        );
+        assert_eq!(
+            run_args(&["playlist", "import", "mix.m3u8"]).0,
+            vec![r#"POST /v1/playlists/import {"path":"mix.m3u8"}"#]
         );
         assert_eq!(
             run_args(&["play", "--album", "Kind of Blue", "--artist", "Miles Davis"]).0,

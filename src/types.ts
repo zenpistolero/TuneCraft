@@ -6,10 +6,15 @@ export interface AudioDevice {
 export interface Settings {
   audioDevice: string | null;
   libraryFolder: string | null;
+  libraryFolders?: string[];
   ffmpegSource?: string | null;
   ffmpegCustomPath?: string | null;
   ffmpegDontAsk?: boolean;
   onlineArt: boolean;
+}
+export interface LibraryRoot {
+  path: string;
+  online: boolean;
 }
 export interface Track {
   id: number;
@@ -79,6 +84,7 @@ export interface ScanSummary {
   /** Problem files stored for this library (skipped, partial tags, wrong extension, DRM). */
   problems: number;
   elapsedMs: number;
+  skippedOffline?: number;
 }
 export interface ScanProblem {
   path: string;
@@ -121,6 +127,7 @@ export interface AppInfo {
   audioNotice: string | null;
   watching: boolean;
   hashing: { done: number; total: number } | null;
+  libraryRoots?: LibraryRoot[];
 }
 /** A release offered as an online cover (MusicBrainz). */
 export interface CoverCandidate {
@@ -167,9 +174,27 @@ export interface CoverJobStatus {
 }
 /** Anything shown as a list of tracks; the backend answers count, page and play for each. */
 export type Source =
-  | { kind: "library"; search: string; sorts: SortKey[] }
+  | { kind: "library"; search: string; sorts: SortKey[]; genres?: string[]; artists?: string[]; albums?: string[] }
   | { kind: "album"; albumArtist: string; album: string }
   | { kind: "playlist"; id: number };
+
+export interface M3uImport {
+  name: string;
+  playlistId: number | null;
+  matched: number;
+  unmatched: number;
+  unmatchedEntries: string[];
+}
+export interface ItunesPreview {
+  tracksInFile: number;
+  matched: number;
+  unmatched: number;
+  ratings: number;
+  playCounts: number;
+  skipCounts: number;
+  playlists: { name: string; matched: number; unmatched: number }[];
+  skippedPlaylists: string[];
+}
 
 
 

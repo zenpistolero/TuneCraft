@@ -18,7 +18,9 @@ use walkdir::WalkDir;
 
 use crate::db::{Db, ProblemSync, ScanProblem};
 
+mod filename;
 mod read;
+mod wav;
 
 /// File extensions that are scanned (the list in docs/FORMATS.md).
 pub const EXTENSIONS: &[&str] = &[
@@ -51,6 +53,21 @@ pub struct ScanSummary {
     /// Problem files recorded for this library (skipped, partial tags, wrong extension, DRM).
     pub problems: usize,
     pub elapsed_ms: u64,
+    /// Configured roots that were offline and were left untouched.
+    #[serde(default)]
+    pub skipped_offline: usize,
+}
+
+/// True when `root` is a folder that can be listed right now (an unplugged drive is not).
+pub fn root_online(root: &Path) -> bool {
+    root.is_dir() && std::fs::read_dir(root).is_ok()
+}
+
+/// True when `path` is inside `root` (or is `root` itself).
+pub fn path_under(path: &str, root: &str) -> bool {
+    let path = Path::new(path);
+    let root = Path::new(root);
+    path.starts_with(root)
 }
 
 struct Found {
@@ -206,7 +223,44 @@ pub fn scan(
         failed,
         problems,
         elapsed_ms: started.elapsed().as_millis() as u64,
+        skipped_offline: 0,
     })
+}
+
+/// Scans every online root. Offline roots are skipped and their tracks are left alone.
+/// When every root is offline the library is not changed.
+pub fn scan_all(
+    db: &mut Db,
+    roots: &[std::path::PathBuf],
+    on_progress: &(dyn Fn(Progress) + Sync),
+) -> Result<ScanSummary, String> {
+    if roots.is_empty() {
+        return Err("no library folder chosen".into());
+    }
+    let started = Instant::now();
+    let mut total = ScanSummary::default();
+    let mut online = 0usize;
+    for root in roots {
+        if !root_online(root) {
+            total.skipped_offline += 1;
+            continue;
+        }
+        online += 1;
+        let s = scan(db, root, on_progress)?;
+        total.files_found += s.files_found;
+        total.added += s.added;
+        total.updated += s.updated;
+        total.unchanged += s.unchanged;
+        total.removed += s.removed;
+        total.failed += s.failed;
+        total.problems = s.problems;
+    }
+    if online == 0 {
+        return Err("none of the library folders are available".into());
+    }
+    total.elapsed_ms = started.elapsed().as_millis() as u64;
+    total.problems = db.scan_problem_count("")? as usize;
+    Ok(total)
 }
 
 fn extension(path: &Path) -> Option<String> {
@@ -680,5 +734,120 @@ mod tests {
         let text = db.scan_problems_text().unwrap();
         assert!(text.contains("actually-wav.wma") && text.contains(read::WRONG_EXT));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn salvaged_wav_with_a_malformed_tag_still_gets_a_duration() {
+        let dir =
+            std::env::temp_dir().join(format!("tunecraft-wav-salvage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("salvaged.wav");
+        write_wav(&path);
+        // A playable WAV whose ID3 chunk size is a lie, so lofty cannot finish the tag or
+        // the audio properties. Duration must still come from the fmt/data chunks.
+        let mut bytes = std::fs::read(&path).unwrap();
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(b"ID3 ");
+        chunk.extend_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+        chunk.extend_from_slice(b"ID3\x03\x00\x00\x00\x00\x00\x0a");
+        chunk.extend_from_slice(&[0u8; 10]);
+        bytes.splice(12..12, chunk);
+        let riff = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut db = Db::open_memory().unwrap();
+        let summary = scan(&mut db, &dir, &|_| {}).unwrap();
+        assert_eq!(summary.added, 1, "the wav is still a track: {summary:?}");
+        let row = &db.page("", &[], 0, 5).unwrap()[0];
+        assert!(
+            row.duration_ms.unwrap_or(0) >= 90,
+            "duration_ms was {:?}, codec {:?}",
+            row.duration_ms,
+            row.codec
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn filename_fallback_strips_track_numbers_but_keeps_years() {
+        let dir = std::env::temp_dir().join(format!("tunecraft-fn-title-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_wav(&dir.join("16 My Toy Soldier.wav"));
+        write_wav(&dir.join("01 - Opening Track.wav"));
+        write_wav(&dir.join("02. Song Name.wav"));
+        write_wav(&dir.join("1-03 Song.wav"));
+        write_wav(&dir.join("1999.wav"));
+        write_wav(&dir.join("2001 Space Odyssey.wav"));
+
+        let mut db = Db::open_memory().unwrap();
+        scan(&mut db, &dir, &|_| {}).unwrap();
+        let rows = db
+            .page(
+                "",
+                &[crate::db::SortKey {
+                    key: "path".into(),
+                    desc: false,
+                }],
+                0,
+                20,
+            )
+            .unwrap();
+        let by_name = |name: &str| {
+            rows.iter()
+                .find(|r| r.path.ends_with(name))
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        let toy = by_name("16 My Toy Soldier.wav");
+        assert_eq!(toy.title.as_deref(), Some("My Toy Soldier"));
+        assert_eq!(toy.track_no, Some(16));
+        let opening = by_name("01 - Opening Track.wav");
+        assert_eq!(opening.title.as_deref(), Some("Opening Track"));
+        assert_eq!(opening.track_no, Some(1));
+        let song = by_name("02. Song Name.wav");
+        assert_eq!(song.title.as_deref(), Some("Song Name"));
+        assert_eq!(song.track_no, Some(2));
+        let disc = by_name("1-03 Song.wav");
+        assert_eq!(disc.title.as_deref(), Some("Song"));
+        assert_eq!((disc.disc_no, disc.track_no), (Some(1), Some(3)));
+        assert_eq!(by_name("1999.wav").title.as_deref(), Some("1999"));
+        assert_eq!(by_name("1999.wav").track_no, None);
+        assert_eq!(
+            by_name("2001 Space Odyssey.wav").title.as_deref(),
+            Some("2001 Space Odyssey")
+        );
+        assert_eq!(by_name("2001 Space Odyssey.wav").track_no, None);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn an_offline_root_is_skipped_and_its_tracks_are_kept() {
+        let base = std::env::temp_dir().join(format!("tunecraft-offline-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let a = base.join("drive-a");
+        let b = base.join("drive-b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        write_wav(&a.join("one.wav"));
+        write_wav(&b.join("two.wav"));
+        let mut db = Db::open_memory().unwrap();
+        let roots = vec![a.clone(), b.clone()];
+        let first = scan_all(&mut db, &roots, &|_| {}).unwrap();
+        assert_eq!((first.added, first.skipped_offline), (2, 0));
+        assert_eq!(db.count("").unwrap(), 2);
+
+        std::fs::remove_dir_all(&b).unwrap();
+        let second = scan_all(&mut db, &roots, &|_| {}).unwrap();
+        assert_eq!(second.skipped_offline, 1);
+        assert_eq!(second.removed, 0, "offline files must not be marked gone");
+        assert_eq!(db.count("").unwrap(), 2, "the offline drive's track stays");
+
+        // Both gone: the library is left alone.
+        std::fs::remove_dir_all(&a).unwrap();
+        assert!(scan_all(&mut db, &roots, &|_| {}).is_err());
+        assert_eq!(db.count("").unwrap(), 2);
+        std::fs::remove_dir_all(base).ok();
     }
 }

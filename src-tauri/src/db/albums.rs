@@ -313,6 +313,9 @@ mod tests {
                 key: "path".into(),
                 desc: false,
             }],
+            genres: vec![],
+            artists: vec![],
+            albums: vec![],
         };
         assert_eq!(db.source_count(&lib).unwrap(), 7);
         assert_eq!(db.source_page(&lib, 0, 1).unwrap()[0].position, None);

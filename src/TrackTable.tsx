@@ -76,9 +76,11 @@ export interface TableProps {
   onAdd: (playlistId: number, what: { paths: string[] } | { source: Source }) => void;
   onChanged: () => void;
   onError: (e: unknown) => void;
+  /** Library roots that are currently unreachable; matching rows are marked offline. */
+  offlineRoots?: string[];
 }
 
-export function TrackTable({ base, reloadTick, status, playlists, manualId, onAdd, onChanged, onError }: TableProps) {
+export function TrackTable({ base, reloadTick, status, playlists, manualId, onAdd, onChanged, onError, offlineRoots = [] }: TableProps) {
   const [columns, setColumns] = useState<string[]>(() =>
     load("tc.columns", DEFAULT_COLUMNS, (v) => Array.isArray(v) && v.length > 0 && v.every((k) => colKeys.has(k))),
   );
@@ -90,6 +92,8 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
   const [, setPageTick] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const [editing, setEditing] = useState<{ path: string; slot: number; text: string } | null>(null);
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [dropAt, setDropAt] = useState<number | null>(null);
 
   const pages = useRef(new Map<number, Track[]>());
   const pending = useRef(new Set<number>());
@@ -206,6 +210,27 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
       })
       .catch(onError);
   };
+  const dropMove = (toIndex: number) => {
+    if (manualId === null || dragFrom === null) return;
+    const fromRow = rowAt(dragFrom);
+    const toRow = rowAt(toIndex);
+    setDragFrom(null);
+    setDropAt(null);
+    if (fromRow?.position == null || toRow?.position == null || fromRow.position === toRow.position) return;
+    invoke("playlist_move", { id: manualId, from: fromRow.position, to: toRow.position })
+      .then(() => {
+        setSelected(toIndex);
+        reload();
+      })
+      .catch(onError);
+  };
+  const isOffline = (path: string) =>
+    offlineRoots.some((root) => {
+      const n = (s: string) => s.replace(/\\/g, "/").replace(/\/$/, "");
+      const p = n(path);
+      const r = n(root);
+      return p === r || p.startsWith(r + "/");
+    });
 
   const cell = (c: Col, t: Track | undefined) => {
     if (!t) return null;
@@ -336,10 +361,17 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
           {items.map((v) => {
             const t = pages.current.get(Math.floor(v.index / PAGE))?.[v.index % PAGE];
             const playing = t !== undefined && t.path === status?.path;
+            const offline = t !== undefined && isOffline(t.path);
             return (
               <div
                 key={v.key}
-                className={"row body" + (playing ? " playing" : "") + (selected === v.index ? " selected" : "")}
+                className={
+                  "row body" +
+                  (playing ? " playing" : "") +
+                  (selected === v.index ? " selected" : "") +
+                  (offline ? " offline" : "") +
+                  (dropAt === v.index ? " drop-target" : "")
+                }
                 style={{
                   gridTemplateColumns: template,
                   position: "absolute",
@@ -349,8 +381,24 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
                   height: ROW_H,
                   transform: "translateY(" + v.start + "px)",
                 }}
+                draggable={manualId !== null && t !== undefined}
+                onDragStart={() => setDragFrom(v.index)}
+                onDragOver={(e) => {
+                  if (manualId === null) return;
+                  e.preventDefault();
+                  setDropAt(v.index);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  dropMove(v.index);
+                }}
+                onDragEnd={() => {
+                  setDragFrom(null);
+                  setDropAt(null);
+                }}
                 onClick={() => setSelected(selected === v.index ? null : v.index)}
                 onDoubleClick={() => run("source_play", { source, offset: v.index })}
+                title={offline ? "This file is on an offline drive" : undefined}
               >
                 {shown.map((c) => (
                   <div key={c.key} className={"cell " + c.kind}>
