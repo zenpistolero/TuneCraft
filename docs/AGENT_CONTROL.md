@@ -31,7 +31,7 @@ Off by default. In the app, click **Agent control** in the toolbar and tick **Al
 
 ## The tunecraft command
 
-Build it with `cd cli && cargo build --release` (the program is `cli/target/release/tunecraft`). It finds the app through `api.json`; set `TUNECRAFT_DATA_DIR` (or `--data-dir`) to point at another data folder, or `TUNECRAFT_PORT` + `TUNECRAFT_TOKEN` to skip the file.
+Build it with `cargo build -p tunecraft-cli --release` from the repo root (the program is `target/release/tunecraft`). It finds the app through `api.json`; set `TUNECRAFT_DATA_DIR` (or `--data-dir`) to point at another data folder, or `TUNECRAFT_PORT` + `TUNECRAFT_TOKEN` to skip the file.
 
 ```
 tunecraft status                          what is playing

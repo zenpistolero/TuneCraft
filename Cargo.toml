@@ -1,0 +1,22 @@
+[workspace]
+members = ["src-tauri", "cli"]
+resolver = "2"
+
+# Profiles live here: Cargo ignores [profile] tables in workspace members.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+# The CLI is a small helper binary; prefer size over the app's speed settings.
+[profile.release.package.tunecraft-cli]
+opt-level = "s"
+
+# Smaller debug builds: keep line tables for backtraces, no debug info for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

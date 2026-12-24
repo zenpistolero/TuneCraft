@@ -76,10 +76,11 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 | Path | Purpose |
 |---|---|
 | `src/` | React + TypeScript UI |
-| `src-tauri/src/` | Rust core (`audio`, `library`, `db`, `art`, `coverart`, `hash`, `stats`, `watch`, `tags`) |
+| `src-tauri/src/` | Rust core (`audio`, `library`, `db`, `art`, `coverart`, `hash`, `stats`, `watch`, `tags`); app binary `tunecraft-app` |
 | `src-tauri/examples/` | Headless programs: `devices` lists output devices, `gapless` plays files back to back and logs the join |
 | `docs/research/` | Feature catalog, user-feedback research, original plan |
-| `.github/workflows/` | CI: build and test on Windows, macOS, Linux |
+| `Cargo.toml` | Workspace root for `src-tauri` and `cli` (shared lockfile and profiles) |
+| `.github/workflows/` | CI on Windows, macOS, Linux; license check; tagged release bundles |
 
 ## Dependencies to add (by phase)
 
@@ -87,7 +88,7 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 - Alpha: lofty (tags, in use), notify (file watching, in use; CC0-1.0 licensed), image (cover thumbnails, in use; MIT or Apache-2.0), souvlaki (media controls)
 - Later: musicbrainz_rs, rusty_chromaprint, biquad
 
-Licenses are tracked in [docs/research/plan.md](research/plan.md) section 4. Add `cargo-deny` and a generated third-party license file during repo hardening.
+Licenses are tracked in [docs/research/plan.md](research/plan.md) section 4. CI runs `cargo deny check licenses` and `python3 scripts/check_npm_licenses.py`. Attribution lives in [NOTICE](../NOTICE), [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md), and [licenses/](../licenses/).
 
 
 
