@@ -143,11 +143,11 @@ No user manual, in-app help file, or systematic tooltip pass exists yet (only de
 - **Hover text and tooltips:** concise, consistent tooltips on every toolbar control, icon, column header, and setting (including keyboard shortcuts where applicable), stored in one shared strings module so every skin inherits them.
 - **Drafting workflow:** generating and revising the manual, help topics, and tooltip copy is a good fit for OpenRouter free models (fed the real UI labels and docs, then reviewed), keeping paid coding tokens focused on Rust and UI logic.
 
-## ArtCraft project alignment (planned)
+## ArtCraft project alignment
 Conventions common to ArtCraft projects (checked against `storytold/artcraft`) to adopt before handoff:
-- **Licensing and third-party attribution:** add a `NOTICE` file, a `licenses/` folder, and an automated CI license check (`cargo-deny` or `cargo-about`) so MIT-or-equivalent compliance is verified on every PR (with optional MIT / Apache-2.0 dual licensing if ArtCraft prefers it).
-- **Packaging and release pipeline (`packaging/`):** cross-platform installers (Windows, macOS, Linux), desktop entries, app metadata, signed builds, and automated release workflows in `.github/workflows/`.
-- **Unified Cargo workspace and repo hygiene:** unify `src-tauri` and `cli` under a root `Cargo.toml` workspace with shared `rustfmt.toml`, strict Clippy lints, `.github/dependabot.yml`, and a `CLAUDE.md` pointer to `AGENTS.md` so any coding agent picks up repo conventions.
+- **Licensing and third-party attribution (done):** `NOTICE`, `THIRD_PARTY_LICENSES.md`, `licenses/`, `deny.toml`, and CI (`cargo deny check licenses` plus `scripts/check_npm_licenses.py`) so MIT-or-equivalent compliance is verified on every PR. Dual-licensed crates are used under their MIT/Apache-2.0 branch. Optional MIT / Apache-2.0 dual licensing of TuneCraft itself is still open if ArtCraft prefers it.
+- **Packaging and release pipeline (started):** `.github/workflows/release.yml` builds unsigned, signing-ready installers on `v*` tags and `workflow_dispatch` (Windows NSIS/MSI, macOS DMG/app, Linux AppImage/deb) and attaches the `tunecraft` CLI. Signed builds and auto-update are still Phase 4.
+- **Unified Cargo workspace (done):** root `Cargo.toml` workspace for `src-tauri` and `cli`, one `Cargo.lock`, and root commands `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`. Still open: shared `rustfmt.toml`, `.github/dependabot.yml`, and a `CLAUDE.md` pointer to `AGENTS.md`.
 - **Performance and regression baselines (`docs/performance.md`, `test_data/`):** track scan, search, and virtualized-list benchmarks (including the 150k-track target) alongside deterministic fixture data for regression tests.
 
 ## Later

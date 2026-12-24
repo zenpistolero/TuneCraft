@@ -80,7 +80,7 @@ files → pipeline (queue, pre-opens next track) → ring buffer → cpal callba
 | `src-tauri/examples/` | Headless programs: `devices` lists output devices, `gapless` plays files back to back and logs the join |
 | `docs/research/` | Feature catalog, user-feedback research, original plan |
 | `Cargo.toml` | Workspace root for `src-tauri` and `cli` (shared lockfile and profiles) |
-| `.github/workflows/` | CI: build and test on Windows, macOS, Linux |
+| `.github/workflows/` | CI on Windows, macOS, Linux; license check; tagged release bundles |
 
 ## Dependencies to add (by phase)
 

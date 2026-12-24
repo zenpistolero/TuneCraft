@@ -92,7 +92,11 @@ cargo run -p tunecraft --release --example watch    # folder-watcher check in a 
 cargo run -p tunecraft --release --example coverart_run -- <database copy> <data folder> [limit]   # online cover job on a COPY of the database (needs network, ~2-3 s per album)
 cargo run -p tunecraft --release --example hash -- <database file> [--limit N]   # audio-hash pass over a database copy: files/s, MB/s (reads music, never writes it)
 npm run build                  # type-check and bundle the UI
+cargo deny check licenses      # Rust dependency licenses (install cargo-deny first)
+python3 scripts/check_npm_licenses.py
 ```
+
+CI (`.github/workflows/ci.yml`) runs the format, Clippy, test, UI, and license checks on Windows, macOS, and Linux.
 
 
 ## Project layout
@@ -107,9 +111,21 @@ Turn on **Agent control** in the toolbar and TuneCraft listens on 127.0.0.1 (off
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). AI coding agents: read [AGENTS.md](AGENTS.md) first.
 
+## Release builds
+
+Push a `v*` tag, or run the **Release** workflow by hand. `.github/workflows/release.yml` builds:
+
+- Windows: NSIS and MSI installers, plus the `tunecraft` CLI
+- macOS: DMG and `.app`, plus the `tunecraft` CLI (ad-hoc signed until a Developer ID is configured)
+- Linux: AppImage and `.deb`, plus the `tunecraft` CLI
+
+Tag builds create a draft GitHub Release. These packages are unsigned and meant to be signing-ready. The Cargo app binary is `tunecraft-app` so it does not collide with the `tunecraft` CLI in the shared workspace `target/` directory.
+
 ## License
 
 [MIT](LICENSE) © 2026 Chris Patterson
+
+Third-party crates and npm packages are listed in [NOTICE](NOTICE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). License texts are in [licenses/](licenses/).
 
 
 

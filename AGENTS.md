@@ -33,6 +33,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 npm run build
+cargo deny check licenses
+python3 scripts/check_npm_licenses.py
 ```
 
 

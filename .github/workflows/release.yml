@@ -1,0 +1,105 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Release (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev \
+            libssl-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev pkg-config \
+            patchelf xdg-utils
+          sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: npm ci
+
+      - name: Build CLI
+        run: cargo build -p tunecraft-cli --release
+
+      - name: Stage CLI binary
+        shell: bash
+        run: |
+          mkdir -p dist-cli
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64|amd64) arch=x86_64 ;;
+            arm64|aarch64) arch=aarch64 ;;
+          esac
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/release/tunecraft.exe "dist-cli/tunecraft-cli-windows-${arch}.exe"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            cp target/release/tunecraft "dist-cli/tunecraft-cli-macos-${arch}"
+          else
+            cp target/release/tunecraft "dist-cli/tunecraft-cli-linux-${arch}"
+          fi
+
+      - name: Bundle app
+        if: github.ref_type != 'tag'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+        with:
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+          uploadWorkflowArtifacts: true
+          workflowArtifactNamePattern: tunecraft-[platform]-[arch]-[name]
+
+      - name: Bundle app and draft GitHub Release
+        if: github.ref_type == 'tag'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: TuneCraft ${{ github.ref_name }}
+          releaseBody: |
+            Unsigned pre-alpha builds for Windows (NSIS/MSI), macOS (DMG/app), and Linux (AppImage/deb).
+            CLI binaries are attached separately. Signing secrets can be added later without changing this workflow's layout.
+          releaseDraft: true
+          prerelease: true
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+          uploadWorkflowArtifacts: true
+          workflowArtifactNamePattern: tunecraft-[platform]-[arch]-[name]
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tunecraft-cli-${{ runner.os }}
+          path: dist-cli/*
+
+      - name: Attach CLI to GitHub Release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" dist-cli/* --clobber
