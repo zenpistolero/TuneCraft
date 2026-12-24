@@ -29,13 +29,12 @@ TuneCraft is an MIT-licensed, cross-platform (Windows, macOS, Linux) music playe
 1. Edit → 2. Lint → 3. Build → 4. Test/run. Lint is not "done"; a real build and test are.
 
 ```
-cd src-tauri
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-cd ..
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 npm run build
 ```
+
 
 For app-level checks: `npm run tauri build -- --debug --no-bundle`. Report results clearly (success, failures, warnings). Agents cannot hear audio or see GUI on every OS; prefer tests that render audio to a file or buffer and check it objectively, and ask the maintainer to try real devices.
 

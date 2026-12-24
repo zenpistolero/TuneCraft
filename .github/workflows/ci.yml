@@ -1,4 +1,4 @@
-name: Build
+name: CI
 
 on:
   push:
@@ -10,6 +10,7 @@ jobs:
   build:
     name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -34,10 +35,6 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            src-tauri
-            cli
 
       - run: npm ci
 
@@ -45,28 +42,13 @@ jobs:
         run: npm run build
 
       - name: Rust format
-        working-directory: src-tauri
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
 
       - name: Rust lint
-        working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Rust tests
-        working-directory: src-tauri
-        run: cargo test
-
-      - name: CLI format
-        working-directory: cli
-        run: cargo fmt --check
-
-      - name: CLI lint
-        working-directory: cli
-        run: cargo clippy --all-targets -- -D warnings
-
-      - name: CLI tests
-        working-directory: cli
-        run: cargo test
+        run: cargo test --workspace
 
       - name: Build app (debug, no installer)
         run: npm run tauri build -- --debug --no-bundle

@@ -81,28 +81,27 @@ Other distributions: see the [Tauri prerequisites](https://tauri.app/start/prere
 ## Checks
 
 ```
-cd src-tauri
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo run --example devices    # prints your audio output devices
-cargo run --release --example gapless -- a.mp3 b.flac   # plays files back to back and logs the join (never uses an HDMI device)
-cargo run --release --example scan -- <music folder> <database file>   # read-only scan, prints a summary
-cargo run --release --example albums -- <database file> <thumbnail folder>   # album count, cover art coverage, thumbnail cache size
-cargo run --release --example watch    # folder-watcher check in a temp folder (add, change, remove, re-add, rename)
-cargo run --release --example coverart_run -- <database copy> <data folder> [limit]   # online cover job on a COPY of the database (needs network, ~2-3 s per album)
-cargo run --release --example hash -- <database file> [--limit N]   # audio-hash pass over a database copy: files/s, MB/s (reads music, never writes it)
-cd ..
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p tunecraft --example devices    # prints your audio output devices
+cargo run -p tunecraft --release --example gapless -- a.mp3 b.flac   # plays files back to back and logs the join (never uses an HDMI device)
+cargo run -p tunecraft --release --example scan -- <music folder> <database file>   # read-only scan, prints a summary
+cargo run -p tunecraft --release --example albums -- <database file> <thumbnail folder>   # album count, cover art coverage, thumbnail cache size
+cargo run -p tunecraft --release --example watch    # folder-watcher check in a temp folder (add, change, remove, re-add, rename)
+cargo run -p tunecraft --release --example coverart_run -- <database copy> <data folder> [limit]   # online cover job on a COPY of the database (needs network, ~2-3 s per album)
+cargo run -p tunecraft --release --example hash -- <database file> [--limit N]   # audio-hash pass over a database copy: files/s, MB/s (reads music, never writes it)
 npm run build                  # type-check and bundle the UI
 ```
 
+
 ## Project layout
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). In short: `src-tauri/` is the Rust core, `src/` is the UI, `cli/` is the `tunecraft` command-line tool and MCP server, `docs/` holds plans and research.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). In short: `src-tauri/` is the Rust core (app binary `tunecraft-app`), `src/` is the UI, `cli/` is the `tunecraft` command-line tool and MCP server, `docs/` holds plans and research. The repo root is a Cargo workspace so both crates share one lockfile.
 
 ## Control it from scripts and AI agents
 
-Turn on **Agent control** in the toolbar and TuneCraft listens on 127.0.0.1 (off by default, bearer token). The `tunecraft` command (`cd cli && cargo build --release`) and its MCP server (`tunecraft mcp`) use that API: `tunecraft play "dark side"`, `tunecraft rate current 4.5`. See [docs/AGENT_CONTROL.md](docs/AGENT_CONTROL.md).
+Turn on **Agent control** in the toolbar and TuneCraft listens on 127.0.0.1 (off by default, bearer token). The `tunecraft` command (`cargo build -p tunecraft-cli --release`) and its MCP server (`tunecraft mcp`) use that API: `tunecraft play "dark side"`, `tunecraft rate current 4.5`. See [docs/AGENT_CONTROL.md](docs/AGENT_CONTROL.md).
 
 ## Contributing
 

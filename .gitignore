@@ -3,6 +3,7 @@ node_modules/
 dist/
 target/
 src-tauri/target/
+cli/target/
 src-tauri/gen/
 
 # Editor / OS
