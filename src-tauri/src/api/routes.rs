@@ -146,6 +146,14 @@ fn route(app: &App, req: &Req) -> R {
         ("POST", ["library", "folders"]) => library_add(app, b),
         ("DELETE", ["library", "folders"]) => library_remove(app, b),
         ("POST", ["library", "scan"]) => library_scan(app, b),
+        ("GET", ["ingest", "capabilities"]) => Ok(app.ingest_capabilities()),
+        ("POST", ["ingest", "plan"]) => ingest_plan(app, b),
+        ("POST", ["ingest", "run"]) => ingest_run(app, b),
+        ("GET", ["ingest", "status"]) => serde_json::to_value(app.ingest_status()).map_err(ser),
+        ("GET", ["ingest", "duplicates"]) => {
+            serde_json::to_value(app.ingest_duplicates()?).map_err(ser)
+        }
+        ("GET", ["ingest", "export"]) => ingest_export(app, q),
         ("POST", ["library", "itunes"]) => itunes_import(app, b),
         ("GET", ["devices"]) => devices(app),
         ("POST", ["devices", "select"]) => select_device(app, b),
@@ -640,6 +648,25 @@ fn library_add(app: &App, b: &Value) -> R {
 fn library_remove(app: &App, b: &Value) -> R {
     let path = folder_arg(b)?;
     Ok(json!({ "ok": true, "folders": app.remove_library_folder(&path)? }))
+}
+
+fn ingest_plan(app: &App, b: &Value) -> R {
+    app.ingest_plan(b).map_err(|e| err(400, e))
+}
+
+fn ingest_run(app: &App, b: &Value) -> R {
+    app.ingest_start(b).map_err(|e| err(400, e))
+}
+
+fn ingest_export(app: &App, q: &HashMap<String, String>) -> R {
+    let report = q.get("report").map(String::as_str).unwrap_or("problems");
+    let format = q.get("format").map(String::as_str).unwrap_or("json");
+    let text = app.ingest_export(report, format)?;
+    Ok(json!({
+        "report": report,
+        "format": format,
+        "text": text,
+    }))
 }
 
 fn library_scan(app: &App, b: &Value) -> R {

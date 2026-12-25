@@ -29,6 +29,9 @@ Keep ratings, favorites, counts, custom fields and playlist membership when file
 ## Phase 2 — MVP beta (8–12 weeks total)
 - macOS and Linux builds and installers, bug-bash against real libraries, device/sample-rate/Bluetooth edge cases
 
+## Ingest engine part 1 (built)
+Read-only catalog and forensic audit, with a Basic / Advanced Ingest panel. Zero-touch is the default: music files are opened for reading only. Whole-drive scans skip OS/system folders. Optional deep-decode integrity (symphonia), audio-content hashes, bit-for-bit SHA-256 (`file_hash`, schema 11), duplicate groups, and CSV/JSON export. The same pass is available from the HTTP API (`/v1/ingest/*`), `tunecraft ingest`, and MCP (`ingest_*`). Tag write-back, organize, copy, and fingerprint ingest passes are listed as coming soon and refused if requested.
+
 ## Phase 3 — v0.5 (+6–8 weeks)
 - File organizer/renamer with preview + undo, duplicate finder, MusicBrainz tagging with a review screen
 - Lyrics (embedded and .lrc), scrobbling (Last.fm, ListenBrainz), EQ, crossfade, EBU R128 loudness scanning
@@ -51,7 +54,7 @@ Goes on top of the Phase 3 organizer, renamer, duplicate finder and MusicBrainz 
 
 ## Agent control (built)
 One local API core (localhost HTTP + server-sent events, off by default, bearer token) that owns playback and library actions, with thin layers on top. See [docs/AGENT_CONTROL.md](docs/AGENT_CONTROL.md).
-- **MCP server:** done. `tunecraft mcp` exposes 49 tools (play, pause, next, queue, ReplayGain, search, rate, favorite, custom fields, playlists, playlist folders, devices, `fetch_art`, tag plan/apply/undo/history).
+- **MCP server:** done. `tunecraft mcp` exposes 55 tools (play, pause, next, queue, ReplayGain, search, rate, favorite, custom fields, playlists, playlist folders, devices, `fetch_art`, tag plan/apply/undo/history, ingest capabilities/plan/run/status/duplicates/export).
 - **`tunecraft` CLI:** done. Talks to the running app through the same API; `--json` for agents. `fetch-art` looks up album covers (one album, or the background search for albums that have none).
 - **OS media controls:** done. SMTC (System Media Transport Controls) on Windows, MPRIS (Media Player Remote Interfacing Specification) on Linux, Now Playing on macOS. Headless environments no-op.
 - The bring-your-own-key AI playlists and library assistant call the same actions, so they get the same preview and undo rules.

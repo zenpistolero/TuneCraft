@@ -335,3 +335,23 @@ button.primary { background: var(--tc-accent); color: white; border-color: var(-
 .coverpic { flex: none; object-fit: cover; border-radius: 4px; background: var(--tc-button-hover); }
 .nopic { display: flex; align-items: center; justify-content: center; font-size: 0.8em; opacity: 0.5; }
 
+/* Ingest, help tips, forensic audit */
+.ingest { width: min(46rem, 94vw); }
+.preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; margin: 0.6rem 0; }
+.preset-card { display: flex; flex-direction: column; align-items: flex-start; gap: 0.35rem; text-align: left; padding: 0.7rem; border: 1px solid var(--tc-border); border-radius: 8px; background: var(--tc-surface); color: inherit; cursor: pointer; }
+.preset-card.on { border-color: var(--tc-accent); background: var(--tc-accent-soft); }
+.preset-card.soon { opacity: 0.75; cursor: default; }
+.preset-title { font-weight: 600; display: flex; align-items: center; gap: 0.35rem; }
+.badges { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.badge { font-size: 0.78em; border: 1px solid var(--tc-border); border-radius: 999px; padding: 0.05rem 0.45rem; }
+.badge.ok { color: var(--tc-ok); }
+.badge.warn { color: var(--tc-warn); }
+.ingest-adv fieldset { border: 1px solid var(--tc-border); border-radius: 6px; margin: 0.5rem 0; padding: 0.4rem 0.6rem 0.6rem; }
+.opt-row { display: flex; align-items: center; gap: 0.4rem; margin: 0.25rem 0; }
+.opt-row.soon { opacity: 0.7; }
+.ingest-target { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.5rem 0; }
+.helptip { position: relative; display: inline-flex; }
+.help-i { width: 1.15rem; height: 1.15rem; border-radius: 50%; border: 1px solid var(--tc-border); background: var(--tc-surface); color: inherit; font: italic 0.75rem/1 serif; cursor: pointer; padding: 0; }
+.help-pop { position: absolute; z-index: 8; left: 1.3rem; top: 0; width: 18rem; padding: 0.5rem 0.6rem; background: var(--tc-modal-bg); color: var(--tc-modal-fg); border: 1px solid var(--tc-border); border-radius: 6px; box-shadow: 0 4px 16px var(--tc-shadow); display: flex; flex-direction: column; gap: 0.3rem; font-style: normal; font-weight: 400; }
+.dup-group { border-top: 1px solid var(--tc-border); padding-top: 0.4rem; margin-top: 0.4rem; }
+
