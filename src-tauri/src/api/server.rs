@@ -846,4 +846,84 @@ mod tests {
         let (code, body) = call(&h, "POST", "/v1/art/cancel", "");
         assert_eq!((code, body["cancelling"].as_bool()), (200, Some(true)));
     }
+
+    fn write_wav(path: &std::path::Path, samples: u32) {
+        let data_len = samples * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&44100u32.to_le_bytes());
+        b.extend_from_slice(&88200u32.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data_len.to_le_bytes());
+        b.resize(b.len() + data_len as usize, 0);
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn ingest_capabilities_plan_and_run() {
+        let h = fixture("ingest");
+        let (code, caps) = call(&h, "GET", "/v1/ingest/capabilities", "");
+        assert_eq!(code, 200, "{caps}");
+        assert_eq!(caps["touches_disk"], false);
+        assert!(caps["presets"].as_array().unwrap().len() >= 3);
+        assert!(caps["options"].as_array().unwrap().iter().any(|o| {
+            o["id"] == "integrity_deep" && o["touches_disk"] == false && o["implemented"] == true
+        }));
+
+        let music =
+            std::env::temp_dir().join(format!("tunecraft-api-ingest-music-{}", std::process::id()));
+        std::fs::create_dir_all(&music).unwrap();
+        write_wav(&music.join("one.wav"), 120);
+        write_wav(&music.join("two.wav"), 120);
+        std::fs::copy(music.join("one.wav"), music.join("copy.wav")).unwrap();
+        let body = format!(
+            r#"{{"preset":"health_audit","scope":"folder","paths":["{}"],"watch_folders":false}}"#,
+            music.display().to_string().replace('\\', "\\\\")
+        );
+
+        let (code, plan) = call(&h, "POST", "/v1/ingest/plan", &body);
+        assert_eq!(code, 200, "{plan}");
+        assert_eq!(plan["ok"], true);
+        assert_eq!(plan["touches_disk"], false);
+        assert_eq!(plan["files_found"], 3);
+
+        let (code, started) = call(&h, "POST", "/v1/ingest/run", &body);
+        assert_eq!(code, 200, "{started}");
+        assert_eq!(started["started"], true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let (_, st) = call(&h, "GET", "/v1/ingest/status", "");
+            if st["running"] == false && st["phase"] != "starting" {
+                assert_eq!(st["phase"], "done", "{st}");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "ingest job did not finish: {st}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        let (code, dups) = call(&h, "GET", "/v1/ingest/duplicates", "");
+        assert_eq!(code, 200, "{dups}");
+        assert!(
+            dups["exact"].as_array().is_some_and(|g| !g.is_empty()),
+            "{dups}"
+        );
+        let (code, exp) = call(
+            &h,
+            "GET",
+            "/v1/ingest/export?report=duplicates&format=csv",
+            "",
+        );
+        assert_eq!(code, 200, "{exp}");
+        assert!(exp["text"].as_str().unwrap().contains("kind,hash,path"));
+        std::fs::remove_dir_all(music).ok();
+    }
 }

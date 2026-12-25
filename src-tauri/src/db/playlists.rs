@@ -1222,7 +1222,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 10);
+        assert_eq!(v, 11);
         let playlists = db.list_playlists().unwrap();
         assert_eq!(playlists[0].name, "Old");
         assert_eq!(playlists[0].folder_id, None);

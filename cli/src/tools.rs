@@ -390,6 +390,58 @@ pub fn definitions() -> Vec<Value> {
             obj(json!({"limit": {"type": "integer"}}), &[]),
         ),
         tool(
+            "ingest_capabilities",
+            "List ingest presets and options: id, label, kind, default, description, whether each touches disk or uses the network, and whether it is implemented. Zero-touch catalog is the default.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "ingest_plan",
+            "Dry-run an ingest profile. Validates paths, counts files, and confirms touches_disk is false for read-only passes. Pass the same fields as ingest_run (preset, scope, paths, integrity_depth, ...).",
+            json!({ "type": "object", "properties": {
+                    "preset": {"type": "string"},
+                    "scope": {"type": "string"},
+                    "paths": {"type": "array", "items": {"type": "string"}},
+                    "integrity_depth": {"type": "string"},
+                    "file_hash": {"type": "boolean"},
+                    "audio_hash": {"type": "boolean"},
+                    "online_art": {"type": "boolean"}
+                }, "additionalProperties": true }),
+        ),
+        tool(
+            "ingest_run",
+            "Start a read-only ingest or forensic audit job. Poll ingest_status until running is false. Music files are not written.",
+            json!({ "type": "object", "properties": {
+                    "preset": {"type": "string"},
+                    "scope": {"type": "string"},
+                    "paths": {"type": "array", "items": {"type": "string"}},
+                    "integrity_depth": {"type": "string"},
+                    "file_hash": {"type": "boolean"},
+                    "audio_hash": {"type": "boolean"},
+                    "online_art": {"type": "boolean"}
+                }, "additionalProperties": true }),
+        ),
+        tool(
+            "ingest_status",
+            "Progress of the running or last ingest job, including the summary when it has finished.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "ingest_duplicates",
+            "List bit-for-bit duplicate groups (same file hash) and audio-identical groups (same audio hash).",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "ingest_export",
+            "Export scan problems or duplicates as CSV or JSON text.",
+            obj(
+                json!({
+                    "report": {"type": "string", "enum": ["problems", "duplicates"]},
+                    "format": {"type": "string", "enum": ["csv", "json"]}
+                }),
+                &[],
+            ),
+        ),
+        tool(
             "fetch_art",
             "Look up album cover art online (MusicBrainz and the Cover Art Archive). With albumArtist and album, fetches that one album now. With missing: true, starts the background search for every album that has no cover (retryNone also searches again where an earlier search found nothing). With cancel: true, stops that search after the current album. With no arguments, returns progress and how many covers are saved. Refused while Online covers is off in the app; this tool does not turn that on. Music files are never written (images stay in the app data folder). Local art still wins for display. MusicBrainz is limited to about one request per second.",
             obj(
@@ -641,6 +693,19 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
             format!(
                 "/v1/tags/history{}",
                 query(&[("limit", num_s(args, "limit"))])
+            ),
+            None,
+        ),
+        "ingest_capabilities" => ("GET", "/v1/ingest/capabilities".into(), None),
+        "ingest_plan" => ("POST", "/v1/ingest/plan".into(), body()),
+        "ingest_run" => ("POST", "/v1/ingest/run".into(), body()),
+        "ingest_status" => ("GET", "/v1/ingest/status".into(), None),
+        "ingest_duplicates" => ("GET", "/v1/ingest/duplicates".into(), None),
+        "ingest_export" => (
+            "GET",
+            format!(
+                "/v1/ingest/export{}",
+                query(&[("report", s(args, "report")), ("format", s(args, "format")),])
             ),
             None,
         ),

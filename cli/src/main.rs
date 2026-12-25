@@ -175,6 +175,43 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TagsCmd,
     },
+    /// Read-only ingest, forensic audit, duplicates and report export
+    Ingest {
+        #[command(subcommand)]
+        cmd: IngestCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum IngestCmd {
+    /// List ingest presets, options, and runtime capabilities
+    Capabilities,
+    /// Dry-run an ingest profile (JSON, @file.json, or -)
+    Plan {
+        /// Options JSON; omit for the zero-touch default
+        options: Option<String>,
+    },
+    /// Start an ingest / audit job
+    Run {
+        /// Options JSON; omit for the zero-touch default
+        options: Option<String>,
+        /// Wait until the job finishes
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Progress of the running or last ingest job
+    Status,
+    /// List exact and audio-identical duplicate groups
+    Duplicates,
+    /// Export scan problems or duplicates
+    Export {
+        /// problems or duplicates
+        #[arg(long, default_value = "problems")]
+        report: String,
+        /// csv or json
+        #[arg(long, default_value = "json")]
+        format: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -990,6 +1027,7 @@ fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
             }
             return human(&reply, out).map_err(w);
         }
+        Cmd::Ingest { cmd } => return ingest_cmd(cli, cmd, api, out),
         Cmd::Events | Cmd::Mcp => return Err("handled elsewhere".into()),
     };
     if json_out {
@@ -997,6 +1035,109 @@ fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
     } else {
         human(&reply, out).map_err(w)
     }
+}
+
+fn ingest_options(raw: Option<&String>) -> Result<Value, String> {
+    match raw {
+        Some(s) => json_arg(s, "ingest options"),
+        None => Ok(json!({})),
+    }
+}
+
+fn ingest_cmd(
+    cli: &Cli,
+    cmd: &IngestCmd,
+    api: &dyn Api,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let w = |e: std::io::Error| e.to_string();
+    let reply = match cmd {
+        IngestCmd::Capabilities => ok(api, "GET", "/v1/ingest/capabilities", None)?,
+        IngestCmd::Plan { options } => ok(
+            api,
+            "POST",
+            "/v1/ingest/plan",
+            Some(ingest_options(options.as_ref())?),
+        )?,
+        IngestCmd::Run { options, wait } => {
+            let started = ok(
+                api,
+                "POST",
+                "/v1/ingest/run",
+                Some(ingest_options(options.as_ref())?),
+            )?;
+            if *wait {
+                loop {
+                    let st = ok(api, "GET", "/v1/ingest/status", None)?;
+                    if st["running"] != true && st["phase"] != "starting" {
+                        if cli.json {
+                            return writeln!(out, "{st}").map_err(w);
+                        }
+                        if let Some(err) = st["error"].as_str() {
+                            return Err(err.to_string());
+                        }
+                        writeln!(
+                            out,
+                            "ingest {}: {} file(s), {} problem(s)",
+                            st["phase"].as_str().unwrap_or("done"),
+                            st["summary"]["filesFound"],
+                            st["summary"]["problems"]
+                        )
+                        .map_err(w)?;
+                        return Ok(());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            }
+            started
+        }
+        IngestCmd::Status => ok(api, "GET", "/v1/ingest/status", None)?,
+        IngestCmd::Duplicates => ok(api, "GET", "/v1/ingest/duplicates", None)?,
+        IngestCmd::Export { report, format } => ok(
+            api,
+            "GET",
+            &format!(
+                "/v1/ingest/export?report={}&format={}",
+                enc(report),
+                enc(format)
+            ),
+            None,
+        )?,
+    };
+    if cli.json {
+        return writeln!(out, "{reply}").map_err(w);
+    }
+    match cmd {
+        IngestCmd::Export { .. } => {
+            write!(out, "{}", reply["text"].as_str().unwrap_or("")).map_err(w)?;
+        }
+        IngestCmd::Capabilities => {
+            writeln!(
+                out,
+                "Zero-touch ingest (touches disk: {}). Presets:",
+                reply["touches_disk"]
+            )
+            .map_err(w)?;
+            for p in reply["presets"].as_array().into_iter().flatten() {
+                writeln!(
+                    out,
+                    "  {}  {}{}",
+                    p["id"].as_str().unwrap_or("?"),
+                    p["label"].as_str().unwrap_or(""),
+                    if p["implemented"] == false {
+                        "  (coming soon)"
+                    } else {
+                        ""
+                    }
+                )
+                .map_err(w)?;
+            }
+        }
+        _ => {
+            writeln!(out, "{reply}").map_err(w)?;
+        }
+    }
+    Ok(())
 }
 
 fn print_tag_plan(v: &Value, o: &mut dyn Write) -> std::io::Result<()> {

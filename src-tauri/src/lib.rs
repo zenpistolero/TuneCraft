@@ -27,6 +27,7 @@ pub mod db;
 pub mod ffmpeg;
 pub mod hash;
 pub mod import;
+pub mod ingest;
 pub mod library;
 pub(crate) mod magic;
 pub mod media;
@@ -42,6 +43,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
+use serde_json::{Value, json};
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
 
 use audio::{
@@ -86,6 +88,8 @@ pub(crate) struct App {
     watched_online: Mutex<Vec<String>>,
     /// Last saved session (window, view, paused queue).
     session: Mutex<Session>,
+    /// Read-only ingest / forensic audit job.
+    pub(crate) ingest: Arc<ingest::IngestState>,
 }
 
 /// Lets the API server reach the app state from its own threads.
@@ -128,6 +132,7 @@ impl App {
             media: Mutex::new(media::Session::noop()),
             watched_online: Mutex::new(Vec::new()),
             session: Mutex::new(session),
+            ingest: Arc::new(ingest::IngestState::new()),
         }
     }
 
@@ -435,6 +440,62 @@ impl App {
             .collect();
         let mut db = self.db()?;
         library::scan_all(&mut db, &roots, on_progress)
+    }
+
+    /// Structured ingest presets and options (read-only catalog by default).
+    pub(crate) fn ingest_capabilities(&self) -> Value {
+        ingest::capabilities_json(ffmpeg::active().is_some())
+    }
+
+    pub(crate) fn ingest_plan(&self, body: &Value) -> Result<Value, String> {
+        let options = ingest::Options::from_value(body)?;
+        ingest::plan(&options, &self.library_folders())
+    }
+
+    /// Starts a background ingest job. Adds chosen folders to the library list first.
+    pub(crate) fn ingest_start(&self, body: &Value) -> Result<Value, String> {
+        let options = ingest::Options::from_value(body)?;
+        if !options.unimplemented_writers().is_empty() {
+            return Err(format!(
+                "{} is not built yet; run a zero-touch catalog first",
+                options.unimplemented_writers().join(", ")
+            ));
+        }
+        let roots = ingest::resolve_roots(&options, &self.library_folders())?;
+        for root in &roots {
+            if options.scope != "drive" {
+                let _ = self.add_library_folder(&root.to_string_lossy());
+            }
+        }
+        if options.online_art {
+            let mut settings = self.settings.lock().map_err(|_| "settings lock poisoned")?;
+            settings.online_art = true;
+            settings.save(&self.data_dir)?;
+        }
+        ingest::start_job(
+            Arc::clone(&self.ingest),
+            self.data_dir.clone(),
+            roots,
+            options.clone(),
+        )?;
+        Ok(json!({
+            "ok": true,
+            "started": true,
+            "touches_disk": false,
+            "uses_network": options.uses_network(),
+        }))
+    }
+
+    pub(crate) fn ingest_status(&self) -> ingest::IngestStatus {
+        self.ingest.snapshot()
+    }
+
+    pub(crate) fn ingest_duplicates(&self) -> Result<db::DuplicateReport, String> {
+        self.db()?.duplicate_report()
+    }
+
+    pub(crate) fn ingest_export(&self, report: &str, format: &str) -> Result<String, String> {
+        ingest::export_text(&self.db()?, report, format)
     }
 
     fn apply_stats(&self, events: Vec<StatEvent>) {
@@ -930,6 +991,59 @@ fn export_scan_problems(app: State<App>, path: String) -> Result<i64, String> {
     }
     std::fs::write(dest, text).map_err(|e| e.to_string())?;
     Ok(count)
+}
+
+/// Ingest presets, options, and live runtime capabilities. Read-only.
+#[tauri::command]
+fn ingest_capabilities(app: State<App>) -> Value {
+    app.ingest_capabilities()
+}
+
+/// Dry-run an ingest profile: validate paths, count files, confirm the pass is read-only.
+#[tauri::command]
+fn ingest_plan(app: State<App>, options: Value) -> Result<Value, String> {
+    app.ingest_plan(&options)
+}
+
+/// Start a background ingest / audit job.
+#[tauri::command]
+fn ingest_run(app: State<App>, options: Value) -> Result<Value, String> {
+    app.ingest_start(&options)
+}
+
+/// Progress of the running or last ingest job.
+#[tauri::command]
+fn ingest_status(app: State<App>) -> ingest::IngestStatus {
+    app.ingest_status()
+}
+
+/// Exact and audio-identical duplicate groups.
+#[tauri::command]
+fn ingest_duplicates(app: State<App>) -> Result<db::DuplicateReport, String> {
+    app.ingest_duplicates()
+}
+
+/// Export scan problems or duplicates as CSV or JSON text.
+#[tauri::command]
+fn ingest_export(app: State<App>, report: String, format: String) -> Result<String, String> {
+    app.ingest_export(&report, &format)
+}
+
+/// Writes a report the user chose a path for. Refuses a music-file extension.
+#[tauri::command]
+fn export_text_file(path: String, text: String) -> Result<(), String> {
+    let dest = Path::new(&path);
+    let blocked = dest.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        let e = e.to_ascii_lowercase();
+        library::EXTENSIONS.contains(&e.as_str()) || matches!(e.as_str(), "au" | "ape" | "mp2")
+    });
+    if blocked {
+        return Err("refusing to overwrite a music file".into());
+    }
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(dest, text).map_err(|e| e.to_string())
 }
 
 /// Scans the configured library folders on a background thread and then keeps watching the
@@ -1717,6 +1831,13 @@ pub fn run() {
             scan_problems,
             scan_problem_count,
             export_scan_problems,
+            ingest_capabilities,
+            ingest_plan,
+            ingest_run,
+            ingest_status,
+            ingest_duplicates,
+            ingest_export,
+            export_text_file,
             source_count,
             source_page,
             source_play,

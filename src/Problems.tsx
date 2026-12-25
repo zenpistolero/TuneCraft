@@ -64,6 +64,34 @@ export function Problems({ onClose }: { onClose: () => void }) {
               <button type="button" onClick={exportFile}>
                 Export…
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void save({ defaultPath: "tunecraft-problems.csv", filters: [{ name: "CSV", extensions: ["csv"] }] }).then((dest) => {
+                    if (typeof dest !== "string") return;
+                    invoke<string>("ingest_export", { report: "problems", format: "csv" })
+                      .then((text) => invoke("export_text_file", { path: dest, text }))
+                      .then(() => setNote("Saved CSV"))
+                      .catch((e) => setError(String(e)));
+                  });
+                }}
+              >
+                Export CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void save({ defaultPath: "tunecraft-problems.json", filters: [{ name: "JSON", extensions: ["json"] }] }).then((dest) => {
+                    if (typeof dest !== "string") return;
+                    invoke<string>("ingest_export", { report: "problems", format: "json" })
+                      .then((text) => invoke("export_text_file", { path: dest, text }))
+                      .then(() => setNote("Saved JSON"))
+                      .catch((e) => setError(String(e)));
+                  });
+                }}
+              >
+                Export JSON
+              </button>
               <span className="muted">{rows.length} file(s)</span>
             </div>
             <ul className="problems">

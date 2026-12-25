@@ -14,6 +14,8 @@ import { TrackTable } from "./TrackTable";
 import { FfmpegPrompt } from "./FfmpegPrompt";
 import { SettingsDialog } from "./SettingsDialog";
 import { Problems } from "./Problems";
+import { IngestPanel } from "./Ingest";
+import { Audit } from "./Audit";
 import { Toolbar, type LibraryView } from "./Toolbar";
 import { QueuePanel } from "./QueuePanel";
 import { MiniPlayer } from "./MiniPlayer";
@@ -89,6 +91,9 @@ function App() {
   const lastPlaylist = useRef<number | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showProblems, setShowProblems] = useState(false);
+  const [showIngest, setShowIngest] = useState(false);
+  const [showAudit, setShowAudit] = useState(false);
+  const [ingestNote, setIngestNote] = useState<string | null>(null);
   const [editingTags, setEditingTags] = useState<Track[] | null>(null);
   const [problemCount, setProblemCount] = useState(0);
   // A play request that needs FFmpeg while it is off: the dialog offers to enable it, then replays it.
@@ -605,7 +610,7 @@ function App() {
               <progress max={100} value={progress.phase === "walking" ? undefined : pct} />
             </>
           )}
-          {!progress && message}
+          {!progress && (ingestNote || message)}
           {!progress && problemCount > 0 && (
             <button type="button" onClick={() => setShowProblems(true)}>
               Show problem files
@@ -643,6 +648,12 @@ function App() {
             )}
             <button type="button" onClick={scan} disabled={folders.length === 0 || progress !== null}>
               Scan
+            </button>
+            <button type="button" onClick={() => setShowIngest(true)} title="Catalog and audit without changing music files">
+              Ingest
+            </button>
+            <button type="button" onClick={() => setShowAudit(true)} title="Duplicate groups and scan problems">
+              Duplicates
             </button>
             {problemCount > 0 && (
               <button type="button" onClick={() => setShowProblems(true)}>
@@ -875,6 +886,37 @@ function App() {
         />
       )}
       {showProblems && <Problems onClose={() => setShowProblems(false)} />}
+      {showIngest && (
+        <IngestPanel
+          libraryFolders={folders}
+          onClose={() => setShowIngest(false)}
+          onStarted={() => {
+            setIngestNote("Ingest started. Music files are not being changed.");
+            const poll = () =>
+              invoke<{ running: boolean; phase: string; error: string | null; summary: { filesFound: number; problems: number } | null }>("ingest_status")
+                .then((st) => {
+                  if (st.running) {
+                    setIngestNote("Ingest: " + st.phase);
+                    setTimeout(poll, 400);
+                    return;
+                  }
+                  if (st.error) setError(st.error);
+                  else if (st.summary)
+                    setMessage(
+                      "Ingest finished: " + st.summary.filesFound + " files, " + st.summary.problems + " problem files. Disk was not written.",
+                    );
+                  setIngestNote(null);
+                  setReloadTick((t) => t + 1);
+                  invoke<number>("scan_problem_count").then(setProblemCount).catch(() => {});
+                  invoke<Settings>("get_settings").then(setSettings).catch(() => {});
+                })
+                .catch(fail);
+            poll();
+          }}
+          onError={fail}
+        />
+      )}
+      {showAudit && <Audit onClose={() => setShowAudit(false)} />}
       {showSettings && (
         <SettingsDialog
           onClose={() => {

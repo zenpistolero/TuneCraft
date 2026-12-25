@@ -18,6 +18,7 @@ use walkdir::WalkDir;
 
 use crate::db::{Db, ProblemSync, ScanProblem};
 
+pub mod exclude;
 mod filename;
 mod read;
 mod wav;
@@ -103,21 +104,42 @@ struct Found {
     unsupported: bool,
 }
 
-/// Scans `root` and updates `db`. `on_progress` may be called from several threads.
-pub fn scan(
-    db: &mut Db,
-    root: &Path,
-    on_progress: &(dyn Fn(Progress) + Sync),
-) -> Result<ScanSummary, String> {
-    let started = Instant::now();
+/// How a folder walk finds files. The ordinary library scan keeps the historical defaults
+/// (recursive, follow no links, do not skip hidden names, do not apply OS exclusions).
+#[derive(Debug, Clone, Copy)]
+pub struct WalkOptions {
+    pub recursive: bool,
+    pub ignore_hidden: bool,
+    pub follow_symlinks: bool,
+    pub exclude_system: bool,
+}
+
+impl Default for WalkOptions {
+    fn default() -> Self {
+        Self {
+            recursive: true,
+            ignore_hidden: false,
+            follow_symlinks: false,
+            exclude_system: false,
+        }
+    }
+}
+
+/// Walks `root` and returns candidate music (and unsupported) files. Read-only.
+pub fn find_files(root: &Path, opts: WalkOptions) -> Result<Vec<(String, i64, i64, bool)>, String> {
     if !root.is_dir() {
-        // An unreachable folder (for example an unplugged drive) must never wipe the library.
         return Err(format!("{} is not an available folder", root.display()));
     }
-
-    // 1. Find candidate files.
+    let mut walker = WalkDir::new(root).follow_links(opts.follow_symlinks);
+    if !opts.recursive {
+        walker = walker.max_depth(1);
+    }
     let mut found = Vec::new();
-    for entry in WalkDir::new(root).follow_links(false).into_iter().flatten() {
+    for entry in walker
+        .into_iter()
+        .filter_entry(|e| keep_entry(e, root, opts))
+        .flatten()
+    {
         let unsupported = is_unsupported(entry.path());
         if !entry.file_type().is_file() || (!has_music_extension(entry.path()) && !unsupported) {
             continue;
@@ -128,10 +150,77 @@ pub fn scan(
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_millis() as i64);
-        found.push(Found {
-            path: entry.path().to_string_lossy().into_owned(),
+        found.push((
+            entry.path().to_string_lossy().into_owned(),
             mtime,
-            size: meta.len() as i64,
+            meta.len() as i64,
+            unsupported,
+        ));
+    }
+    Ok(found)
+}
+
+fn keep_entry(entry: &walkdir::DirEntry, root: &Path, opts: WalkOptions) -> bool {
+    if entry.path() == root {
+        return true;
+    }
+    if opts.ignore_hidden && is_hidden_entry(entry) {
+        return false;
+    }
+    if opts.exclude_system && exclude::is_system_excluded(entry.path(), root) {
+        return false;
+    }
+    true
+}
+
+fn is_hidden_entry(entry: &walkdir::DirEntry) -> bool {
+    let name = entry.file_name().to_string_lossy();
+    let dot = name.starts_with('.') && name != "." && name != "..";
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let attr = entry.metadata().ok().is_some_and(|meta| {
+            const HIDDEN: u32 = 0x2;
+            const SYSTEM: u32 = 0x4;
+            meta.file_attributes() & (HIDDEN | SYSTEM) != 0
+        });
+        dot || attr
+    }
+    #[cfg(not(windows))]
+    {
+        dot
+    }
+}
+
+/// Scans `root` and updates `db`. `on_progress` may be called from several threads.
+pub fn scan(
+    db: &mut Db,
+    root: &Path,
+    on_progress: &(dyn Fn(Progress) + Sync),
+) -> Result<ScanSummary, String> {
+    scan_with(db, root, WalkOptions::default(), on_progress)
+}
+
+/// [`scan`] with walk options (hidden files, system folders, symlink following, recursion).
+pub fn scan_with(
+    db: &mut Db,
+    root: &Path,
+    opts: WalkOptions,
+    on_progress: &(dyn Fn(Progress) + Sync),
+) -> Result<ScanSummary, String> {
+    let started = Instant::now();
+    if !root.is_dir() {
+        // An unreachable folder (for example an unplugged drive) must never wipe the library.
+        return Err(format!("{} is not an available folder", root.display()));
+    }
+
+    // 1. Find candidate files.
+    let mut found = Vec::new();
+    for (path, mtime, size, unsupported) in find_files(root, opts)? {
+        found.push(Found {
+            path,
+            mtime,
+            size,
             unsupported,
         });
         if found.len() % 2000 == 0 {
@@ -259,6 +348,17 @@ pub fn scan_all(
     roots: &[std::path::PathBuf],
     on_progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<ScanSummary, String> {
+    scan_all_with(db, roots, WalkOptions::default(), true, on_progress)
+}
+
+/// [`scan_all`] with walk options. When `skip_offline` is false, an offline root is an error.
+pub fn scan_all_with(
+    db: &mut Db,
+    roots: &[std::path::PathBuf],
+    opts: WalkOptions,
+    skip_offline: bool,
+    on_progress: &(dyn Fn(Progress) + Sync),
+) -> Result<ScanSummary, String> {
     if roots.is_empty() {
         return Err("no library folder chosen".into());
     }
@@ -267,11 +367,14 @@ pub fn scan_all(
     let mut online = 0usize;
     for root in roots {
         if !root_online(root) {
-            total.skipped_offline += 1;
-            continue;
+            if skip_offline {
+                total.skipped_offline += 1;
+                continue;
+            }
+            return Err(format!("{} is not an available folder", root.display()));
         }
         online += 1;
-        let s = scan(db, root, on_progress)?;
+        let s = scan_with(db, root, opts, on_progress)?;
         total.files_found += s.files_found;
         total.added += s.added;
         total.updated += s.updated;

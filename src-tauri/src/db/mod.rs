@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 mod agent;
 mod albums;
 mod browser;
+mod forensic;
 mod onlineart;
 mod playlists;
 mod problems;
@@ -27,6 +28,7 @@ mod tags;
 
 pub use albums::{AlbumRow, ArtSource};
 pub use browser::BrowserFilter;
+pub use forensic::{DupFile, DupGroup, DuplicateReport, duplicates_csv, problems_csv};
 pub use onlineart::{JobAlbum, OnlineArt};
 pub use playlists::{
     Op, PlaylistFolder, PlaylistInfo, Rule, SmartRules, export_destination, export_destination_in,
@@ -245,6 +247,17 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     CREATE INDEX playlist_folders_parent ON playlist_folders (parent_id, position);
     ALTER TABLE playlists ADD COLUMN folder_id INTEGER;
     CREATE INDEX playlists_folder ON playlists (folder_id);",
+    "-- Forensic ingest (read-only): full-file SHA-256 for bit-for-bit duplicates, plus a health
+    -- mark from the optional deep-decode pass. file_hash sits beside audio_hash; neither writes
+    -- to music files.
+    CREATE TABLE file_hash (
+        path TEXT PRIMARY KEY,
+        mtime INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        hash TEXT
+    );
+    CREATE INDEX file_hash_hash ON file_hash (hash);
+    ALTER TABLE tracks ADD COLUMN health TEXT;",
 ];
 
 /// One track as read from a file (what the scanner stores).
