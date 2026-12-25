@@ -178,7 +178,7 @@ fn is_hidden_entry(entry: &walkdir::DirEntry) -> bool {
     let dot = name.starts_with('.') && name != "." && name != "..";
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
+        use walkdir::os::windows::MetadataExt;
         let attr = entry.metadata().ok().is_some_and(|meta| {
             const HIDDEN: u32 = 0x2;
             const SYSTEM: u32 = 0x4;
