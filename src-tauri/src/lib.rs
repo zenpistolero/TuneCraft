@@ -17,6 +17,7 @@
 //! - [settings]: small JSON settings in the app data directory
 //! - [session]: window, view and paused-queue restore
 //! - [tags]: tag and cover-art writing with plan + undo
+//! - [ingest]: catalog, forensic audit, and safe organize / rename / quarantine
 
 mod api;
 pub mod art;
@@ -496,6 +497,46 @@ impl App {
 
     pub(crate) fn ingest_export(&self, report: &str, format: &str) -> Result<String, String> {
         ingest::export_text(&self.db()?, report, format)
+    }
+
+    pub(crate) fn organize_plan(
+        &self,
+        body: &Value,
+    ) -> Result<ingest::organize::OrganizePlan, String> {
+        let req = ingest::organize::OrganizeRequest::from_value(body)?;
+        ingest::organize::plan(&self.db()?, &self.data_dir, &req, &self.library_folders())
+    }
+
+    pub(crate) fn organize_plans(&self, limit: i64) -> Result<Vec<db::OrganizePlanRow>, String> {
+        ingest::organize::list_plans(&self.db()?, limit)
+    }
+
+    pub(crate) fn organize_get(&self, id: &str) -> Result<ingest::organize::OrganizePlan, String> {
+        ingest::organize::get_plan(&self.db()?, id)
+    }
+
+    pub(crate) fn organize_apply(
+        &self,
+        id: &str,
+        confirm: bool,
+    ) -> Result<ingest::organize::ApplyResult, String> {
+        ingest::organize::apply(&mut self.db()?, &self.data_dir, id, confirm)
+    }
+
+    pub(crate) fn organize_undo(&self, id: &str) -> Result<ingest::organize::UndoResult, String> {
+        ingest::organize::undo(&mut self.db()?, id)
+    }
+
+    pub(crate) fn quarantine_list(&self) -> Result<Vec<db::QuarantineRow>, String> {
+        ingest::organize::list_quarantine(&self.db()?)
+    }
+
+    pub(crate) fn quarantine_restore(
+        &self,
+        id: i64,
+        confirm: bool,
+    ) -> Result<db::QuarantineRow, String> {
+        ingest::organize::restore_quarantine(&mut self.db()?, id, confirm)
     }
 
     fn apply_stats(&self, events: Vec<StatEvent>) {
@@ -1027,6 +1068,68 @@ fn ingest_duplicates(app: State<App>) -> Result<db::DuplicateReport, String> {
 #[tauri::command]
 fn ingest_export(app: State<App>, report: String, format: String) -> Result<String, String> {
     app.ingest_export(&report, &format)
+}
+
+/// Preview an organize / rename / copy / quarantine plan. Does not write music files.
+#[tauri::command]
+fn ingest_organize_plan(
+    app: State<App>,
+    options: Value,
+) -> Result<ingest::organize::OrganizePlan, String> {
+    app.organize_plan(&options)
+}
+
+/// Saved organize plans, newest first.
+#[tauri::command]
+fn ingest_organize_plans(
+    app: State<App>,
+    limit: Option<i64>,
+) -> Result<Vec<db::OrganizePlanRow>, String> {
+    app.organize_plans(limit.unwrap_or(50))
+}
+
+/// One saved organize plan.
+#[tauri::command]
+fn ingest_organize_get(
+    app: State<App>,
+    plan_id: String,
+) -> Result<ingest::organize::OrganizePlan, String> {
+    app.organize_get(&plan_id)
+}
+
+/// Apply a confirmed organize plan.
+#[tauri::command]
+fn ingest_organize_apply(
+    app: State<App>,
+    plan_id: String,
+    confirm: bool,
+) -> Result<ingest::organize::ApplyResult, String> {
+    app.organize_apply(&plan_id, confirm)
+}
+
+/// Undo an applied organize plan.
+#[tauri::command]
+fn ingest_organize_undo(
+    app: State<App>,
+    plan_id: String,
+) -> Result<ingest::organize::UndoResult, String> {
+    app.organize_undo(&plan_id)
+}
+
+/// Files currently in quarantine.
+#[tauri::command]
+fn ingest_quarantine_list(app: State<App>) -> Result<Vec<db::QuarantineRow>, String> {
+    app.quarantine_list()
+}
+
+/// Restore one quarantined file. `confirm` must be true.
+#[tauri::command]
+fn ingest_quarantine_restore(
+    app: State<App>,
+    id: i64,
+    confirm: bool,
+) -> Result<db::QuarantineRow, String> {
+    app.quarantine_restore(id, confirm)
 }
 
 /// Writes a report the user chose a path for. Refuses a music-file extension.
@@ -1837,6 +1940,13 @@ pub fn run() {
             ingest_status,
             ingest_duplicates,
             ingest_export,
+            ingest_organize_plan,
+            ingest_organize_plans,
+            ingest_organize_get,
+            ingest_organize_apply,
+            ingest_organize_undo,
+            ingest_quarantine_list,
+            ingest_quarantine_restore,
             export_text_file,
             source_count,
             source_page,

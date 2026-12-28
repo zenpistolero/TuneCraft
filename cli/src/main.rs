@@ -175,7 +175,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TagsCmd,
     },
-    /// Read-only ingest, forensic audit, duplicates and report export
+    /// Ingest, forensic audit, organize, quarantine and report export
     Ingest {
         #[command(subcommand)]
         cmd: IngestCmd,
@@ -211,6 +211,53 @@ enum IngestCmd {
         /// csv or json
         #[arg(long, default_value = "json")]
         format: String,
+    },
+    /// Plan, apply or undo organize / rename / copy / quarantine
+    Organize {
+        #[command(subcommand)]
+        cmd: OrganizeCmd,
+    },
+    /// List or restore quarantined files
+    Quarantine {
+        #[command(subcommand)]
+        cmd: QuarantineCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum OrganizeCmd {
+    /// Build a preview. Pass options as JSON, @file.json, or - for stdin
+    Plan {
+        /// Organize options JSON; omit for leave-in-place
+        options: Option<String>,
+    },
+    /// List saved organize plans
+    Plans {
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+    /// Show one saved plan
+    Show { plan_id: String },
+    /// Apply a previewed plan. Requires --confirm
+    Apply {
+        plan_id: String,
+        /// Write the files (without this flag the command refuses)
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Undo an applied plan
+    Undo { plan_id: String },
+}
+
+#[derive(Subcommand, Debug)]
+enum QuarantineCmd {
+    /// List files currently in quarantine
+    List,
+    /// Restore one quarantined file. Requires --confirm
+    Restore {
+        id: i64,
+        #[arg(long)]
+        confirm: bool,
     },
 }
 
@@ -1103,6 +1150,8 @@ fn ingest_cmd(
             ),
             None,
         )?,
+        IngestCmd::Organize { cmd } => return organize_cmd(cli, cmd, api, out),
+        IngestCmd::Quarantine { cmd } => return quarantine_cmd(cli, cmd, api, out),
     };
     if cli.json {
         return writeln!(out, "{reply}").map_err(w);
@@ -1138,6 +1187,111 @@ fn ingest_cmd(
         }
     }
     Ok(())
+}
+
+fn organize_cmd(
+    cli: &Cli,
+    cmd: &OrganizeCmd,
+    api: &dyn Api,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let w = |e: std::io::Error| e.to_string();
+    let reply = match cmd {
+        OrganizeCmd::Plan { options } => ok(
+            api,
+            "POST",
+            "/v1/ingest/organize/plan",
+            Some(ingest_options(options.as_ref())?),
+        )?,
+        OrganizeCmd::Plans { limit } => ok(
+            api,
+            "GET",
+            &format!("/v1/ingest/organize/plans?limit={limit}"),
+            None,
+        )?,
+        OrganizeCmd::Show { plan_id } => ok(
+            api,
+            "GET",
+            &format!("/v1/ingest/organize/plans/{}", enc(plan_id)),
+            None,
+        )?,
+        OrganizeCmd::Apply { plan_id, confirm } => {
+            if !confirm {
+                return Err(
+                    "refusing to organize files without --confirm (preview with ingest organize plan first)"
+                        .into(),
+                );
+            }
+            ok(
+                api,
+                "POST",
+                &format!("/v1/ingest/organize/plans/{}/apply", enc(plan_id)),
+                Some(json!({ "confirm": true })),
+            )?
+        }
+        OrganizeCmd::Undo { plan_id } => ok(
+            api,
+            "POST",
+            &format!("/v1/ingest/organize/plans/{}/undo", enc(plan_id)),
+            Some(json!({})),
+        )?,
+    };
+    if cli.json {
+        return writeln!(out, "{reply}").map_err(w);
+    }
+    match cmd {
+        OrganizeCmd::Plan { .. } => {
+            writeln!(
+                out,
+                "Plan {}: {} move, {} rename, {} copy, {} quarantine, {} skip. Nothing has been written.",
+                reply["id"].as_str().unwrap_or("?"),
+                reply["counts"]["moveCount"],
+                reply["counts"]["rename"],
+                reply["counts"]["copy"],
+                reply["counts"]["quarantine"],
+                reply["counts"]["skip"]
+            )
+            .map_err(w)?;
+            writeln!(
+                out,
+                "Apply with: tunecraft ingest organize apply {} --confirm",
+                reply["id"].as_str().unwrap_or("PLAN_ID")
+            )
+            .map_err(w)?;
+        }
+        _ => {
+            writeln!(out, "{reply}").map_err(w)?;
+        }
+    }
+    Ok(())
+}
+
+fn quarantine_cmd(
+    cli: &Cli,
+    cmd: &QuarantineCmd,
+    api: &dyn Api,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let w = |e: std::io::Error| e.to_string();
+    let reply = match cmd {
+        QuarantineCmd::List => ok(api, "GET", "/v1/ingest/quarantine", None)?,
+        QuarantineCmd::Restore { id, confirm } => {
+            if !confirm {
+                return Err("refusing to restore a quarantined file without --confirm".into());
+            }
+            ok(
+                api,
+                "POST",
+                &format!("/v1/ingest/quarantine/{id}/restore"),
+                Some(json!({ "confirm": true })),
+            )?
+        }
+    };
+    if cli.json {
+        writeln!(out, "{reply}").map_err(w)
+    } else {
+        writeln!(out, "{reply}").map_err(w)
+    }
 }
 
 fn print_tag_plan(v: &Value, o: &mut dyn Write) -> std::io::Result<()> {
@@ -1686,6 +1840,39 @@ mod tests {
         assert_eq!(
             run_args(&["tags", "history"]).0,
             vec!["GET /v1/tags/history?limit=50 "]
+        );
+    }
+
+    #[test]
+    fn organize_commands_map_to_the_api() {
+        assert_eq!(
+            run_args(&["ingest", "organize", "plan"]).0,
+            vec![r#"POST /v1/ingest/organize/plan {}"#]
+        );
+        assert_eq!(
+            run_args(&["ingest", "organize", "plans"]).0,
+            vec!["GET /v1/ingest/organize/plans?limit=50 "]
+        );
+        assert_eq!(
+            run_args(&["ingest", "organize", "show", "abc"]).0,
+            vec!["GET /v1/ingest/organize/plans/abc "]
+        );
+        assert!(Cli::try_parse_from(["tunecraft", "ingest", "organize", "apply", "abc"]).is_ok());
+        let cli = Cli::try_parse_from(["tunecraft", "ingest", "organize", "apply", "abc"]).unwrap();
+        let fake = Fake(RefCell::new(vec![]));
+        let mut out = Vec::new();
+        assert!(run(&cli, &fake, &mut out).is_err());
+        assert_eq!(
+            run_args(&["ingest", "organize", "apply", "abc", "--confirm"]).0,
+            vec![r#"POST /v1/ingest/organize/plans/abc/apply {"confirm":true}"#]
+        );
+        assert_eq!(
+            run_args(&["ingest", "organize", "undo", "abc"]).0,
+            vec![r#"POST /v1/ingest/organize/plans/abc/undo {}"#]
+        );
+        assert_eq!(
+            run_args(&["ingest", "quarantine", "list"]).0,
+            vec!["GET /v1/ingest/quarantine "]
         );
     }
 
