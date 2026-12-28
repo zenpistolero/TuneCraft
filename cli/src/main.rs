@@ -1267,7 +1267,7 @@ fn organize_cmd(
 }
 
 fn quarantine_cmd(
-    cli: &Cli,
+    _cli: &Cli,
     cmd: &QuarantineCmd,
     api: &dyn Api,
     out: &mut dyn Write,
@@ -1287,11 +1287,7 @@ fn quarantine_cmd(
             )?
         }
     };
-    if cli.json {
-        writeln!(out, "{reply}").map_err(w)
-    } else {
-        writeln!(out, "{reply}").map_err(w)
-    }
+    writeln!(out, "{reply}").map_err(w)
 }
 
 fn print_tag_plan(v: &Value, o: &mut dyn Write) -> std::io::Result<()> {

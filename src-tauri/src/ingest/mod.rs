@@ -240,7 +240,7 @@ pub fn run_sync(
     state: Option<&IngestState>,
 ) -> Result<IngestSummary, String> {
     if !options.unimplemented_writers().is_empty() {
-        return Err(format!("{}", options.unimplemented_writers().join(", ")));
+        return Err(options.unimplemented_writers().join(", ").to_string());
     }
     let started = Instant::now();
     set_phase(state, "scanning", 0, 0);

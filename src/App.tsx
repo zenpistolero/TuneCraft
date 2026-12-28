@@ -649,7 +649,7 @@ function App() {
             <button type="button" onClick={scan} disabled={folders.length === 0 || progress !== null}>
               Scan
             </button>
-            <button type="button" onClick={() => setShowIngest(true)} title="Catalog and audit without changing music files">
+            <button type="button" onClick={() => setShowIngest(true)} title="Catalog, audit, organize, or quarantine. Writes need a preview and confirm.">
               Ingest
             </button>
             <button type="button" onClick={() => setShowAudit(true)} title="Duplicate groups and scan problems">

@@ -190,6 +190,7 @@ impl Db {
             .map_err(es)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_organize_op(
         &self,
         plan_id: &str,
@@ -315,6 +316,7 @@ impl Db {
         tx.commit().map_err(es)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_quarantine_item(
         &self,
         plan_id: &str,

@@ -49,6 +49,63 @@ export interface IngestOpts {
   export_reports: boolean;
 }
 
+interface OrganizeOpts {
+  mode: string;
+  targetRoot: string;
+  quarantineRoot: string;
+  folderTemplate: string;
+  filenameTemplate: string;
+  collision: string;
+  preserveSidecars: boolean;
+  backupJournal: boolean;
+  cleanupEmptyDirs: boolean;
+  discPrefix: boolean;
+  quarantineDuplicates: boolean;
+  quarantineUnplayable: boolean;
+}
+
+interface PlanOp {
+  seq: number;
+  opType: string;
+  action: string;
+  srcPath?: string | null;
+  dstPath?: string | null;
+  reason?: string | null;
+  collisionAction?: string | null;
+}
+
+interface OrganizePlan {
+  id: string;
+  mode: string;
+  touchesDisk: boolean;
+  ops: PlanOp[];
+  counts: {
+    moveCount: number;
+    copy: number;
+    rename: number;
+    sidecar: number;
+    quarantine: number;
+    mkdir: number;
+    rmdir: number;
+    skip: number;
+  };
+  warnings: string[];
+  example: string;
+}
+
+interface PlanRow {
+  id: string;
+  createdAt: number;
+  status: string;
+}
+
+interface QuarantineItem {
+  id: number;
+  originalPath: string;
+  quarantinePath: string;
+  reason: string;
+}
+
 const DEFAULTS: IngestOpts = {
   preset: "zero_touch",
   scope: "library",
@@ -74,16 +131,86 @@ const DEFAULTS: IngestOpts = {
   export_reports: false,
 };
 
-function applyPreset(id: string): IngestOpts {
+const ORG_DEFAULTS: OrganizeOpts = {
+  mode: "leave_in_place",
+  targetRoot: "",
+  quarantineRoot: "",
+  folderTemplate: "{album_artist}/{year} - {album}",
+  filenameTemplate: "{track2} - {title}.{ext}",
+  collision: "skip",
+  preserveSidecars: true,
+  backupJournal: false,
+  cleanupEmptyDirs: false,
+  discPrefix: true,
+  quarantineDuplicates: false,
+  quarantineUnplayable: false,
+};
+
+const FOLDER_PRESETS = [
+  { label: "Artist / Year - Album", value: "{album_artist}/{year} - {album}" },
+  { label: "Artist / Album", value: "{album_artist}/{album}" },
+  { label: "Genre / Artist / Album", value: "{genre}/{album_artist}/{album}" },
+];
+
+const FILE_PRESETS = [
+  { label: "06 - Title.ext", value: "{track2} - {title}.{ext}" },
+  { label: "06 Title.ext", value: "{track2} {title}.{ext}" },
+  { label: "Artist - Title.ext", value: "{artist} - {title}.{ext}" },
+];
+
+function applyPreset(id: string): { opts: IngestOpts; org: OrganizeOpts } {
   const next = { ...DEFAULTS, preset: id };
+  const org = { ...ORG_DEFAULTS };
   if (id === "health_audit") {
     next.integrity_depth = "deep";
     next.file_hash = true;
     next.export_reports = true;
   } else if (id === "catalog_online_art") {
     next.online_art = true;
+  } else if (id === "copy_organize") {
+    next.file_touch = "copy";
+    org.mode = "copy_to_managed_folder";
+  } else if (id === "organize") {
+    next.file_touch = "organize";
+    org.mode = "move_into_template";
+  } else if (id === "audit_quarantine") {
+    next.integrity_depth = "deep";
+    next.file_hash = true;
+    org.mode = "quarantine";
+    org.quarantineDuplicates = true;
+    org.quarantineUnplayable = true;
   }
-  return next;
+  return { opts: next, org };
+}
+
+function organizeMode(opts: IngestOpts, org: OrganizeOpts): string {
+  if (opts.preset === "audit_quarantine" || org.mode === "quarantine") return "quarantine";
+  if (opts.file_touch === "copy" || opts.preset === "copy_organize") return "copy_to_managed_folder";
+  if (opts.file_touch === "rename") return "rename_in_place";
+  if (opts.file_touch === "organize" || opts.preset === "organize") return "move_into_template";
+  if (org.quarantineDuplicates || org.quarantineUnplayable) return org.mode === "leave_in_place" ? "leave_in_place" : org.mode;
+  return "leave_in_place";
+}
+
+function isOrganizeFlow(opts: IngestOpts, org: OrganizeOpts): boolean {
+  return organizeMode(opts, org) !== "leave_in_place" || org.quarantineDuplicates || org.quarantineUnplayable;
+}
+
+function examplePath(folder: string, file: string): string {
+  const fill = (t: string) =>
+    t
+      .split("{album_artist}").join("Pink Floyd")
+      .split("{artist}").join("Pink Floyd")
+      .split("{album}").join("The Dark Side of the Moon")
+      .split("{year}").join("1973")
+      .split("{disc2}").join("01")
+      .split("{disc}").join("1")
+      .split("{track2}").join("06")
+      .split("{track}").join("6")
+      .split("{title}").join("Money")
+      .split("{ext}").join("flac")
+      .split("{genre}").join("Rock");
+  return `${fill(folder)}/${fill(file)}`.replace(/\/+/g, "/");
 }
 
 function Badge({ cap }: { cap: Capability }) {
@@ -112,6 +239,21 @@ function Tip({ cap }: { cap: Capability }) {
   );
 }
 
+function fallbackCap(id: string, label: string, does: string, doesNot: string, disk: boolean): Capability {
+  return {
+    id,
+    label,
+    kind: "help",
+    default: null,
+    description: does,
+    does,
+    does_not: doesNot,
+    touches_disk: disk,
+    uses_network: false,
+    implemented: true,
+  };
+}
+
 export function IngestPanel({
   libraryFolders,
   onClose,
@@ -126,12 +268,32 @@ export function IngestPanel({
   const [caps, setCaps] = useState<Caps | null>(null);
   const [mode, setMode] = useState<"basic" | "advanced">("basic");
   const [opts, setOpts] = useState<IngestOpts>(DEFAULTS);
-  const [plan, setPlan] = useState<string | null>(null);
+  const [org, setOrg] = useState<OrganizeOpts>(ORG_DEFAULTS);
+  const [planNote, setPlanNote] = useState<string | null>(null);
+  const [orgPlan, setOrgPlan] = useState<OrganizePlan | null>(null);
+  const [filter, setFilter] = useState("all");
+  const [result, setResult] = useState<string | null>(null);
+  const [history, setHistory] = useState<PlanRow[]>([]);
+  const [quarantine, setQuarantine] = useState<QuarantineItem[]>([]);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const fail = (e: unknown) => {
+    setError(String(e));
+    onError(e);
+  };
+
+  const refreshHistory = () => {
+    invoke<PlanRow[]>("ingest_organize_plans", { limit: 12 }).then(setHistory).catch(() => undefined);
+    invoke<QuarantineItem[]>("ingest_quarantine_list").then(setQuarantine).catch(() => undefined);
+  };
 
   useEffect(() => {
-    invoke<Caps>("ingest_capabilities").then(setCaps).catch(onError);
+    invoke<Caps>("ingest_capabilities").then(setCaps).catch(fail);
+    refreshHistory();
   }, [onError]);
+
+  const clearError = () => setError(null);
 
   const byId = useMemo(() => {
     const m = new Map<string, Capability>();
@@ -141,6 +303,8 @@ export function IngestPanel({
   }, [caps]);
 
   const set = (patch: Partial<IngestOpts>) => setOpts((o) => ({ ...o, ...patch }));
+  const setO = (patch: Partial<OrganizeOpts>) => setOrg((o) => ({ ...o, ...patch }));
+  const organizing = isOrganizeFlow(opts, org);
 
   const pickFolder = async () => {
     const picked = await open({ directory: true, multiple: false });
@@ -157,11 +321,47 @@ export function IngestPanel({
     if (typeof picked === "string") set({ scope: "drive", paths: [picked] });
   };
 
+  const pickPath = async (key: "targetRoot" | "quarantineRoot") => {
+    const picked = await open({ directory: true, multiple: false });
+    if (typeof picked === "string") setO({ [key]: picked });
+  };
+
+  const organizeRequest = () => ({
+    mode: organizeMode(opts, org),
+    paths: opts.scope === "folder" || opts.scope === "drive" ? opts.paths : [],
+    targetRoot: org.targetRoot || null,
+    quarantineRoot: org.quarantineRoot || null,
+    folderTemplate: org.folderTemplate,
+    filenameTemplate: org.filenameTemplate,
+    collision: org.collision,
+    preserveSidecars: org.preserveSidecars,
+    backupJournal: org.backupJournal,
+    cleanupEmptyDirs: org.cleanupEmptyDirs,
+    discPrefix: org.discPrefix,
+    quarantineDuplicates: org.quarantineDuplicates || organizeMode(opts, org) === "quarantine",
+    quarantineUnplayable: org.quarantineUnplayable,
+  });
+
   const runPlan = () => {
     setBusy(true);
+    setResult(null);
+    clearError();
+    if (organizing) {
+      invoke<OrganizePlan>("ingest_organize_plan", { options: organizeRequest() })
+        .then((p) => {
+          setOrgPlan(p);
+          setPlanNote(
+            `Preview ${p.id.slice(0, 8)}: ${p.ops.length} operation(s). Touches disk: ${p.touchesDisk ? "Yes" : "No"}. Nothing has been written.`,
+          );
+        })
+        .catch(fail)
+        .finally(() => setBusy(false));
+      return;
+    }
     invoke<Record<string, unknown>>("ingest_plan", { options: opts })
       .then((p) => {
-        setPlan(
+        setOrgPlan(null);
+        setPlanNote(
           (p.ok ? "Ready. " : "Not ready. ") +
             String(p.files_found ?? 0) +
             " file(s). Touches disk: " +
@@ -169,7 +369,7 @@ export function IngestPanel({
             (p.error ? ". " + String(p.error) : ""),
         );
       })
-      .catch(onError)
+      .catch(fail)
       .finally(() => setBusy(false));
   };
 
@@ -180,11 +380,61 @@ export function IngestPanel({
         onStarted();
         onClose();
       })
-      .catch(onError)
+      .catch(fail)
       .finally(() => setBusy(false));
   };
 
-  const sections = ["Scope & Discovery", "File Touch Policy", "Metadata & Art", "Integrity & Deduplication"];
+  const applyPlan = () => {
+    if (!orgPlan) return;
+    setBusy(true);
+    invoke<{ summary: string; errors: string[] }>("ingest_organize_apply", { planId: orgPlan.id, confirm: true })
+      .then((r) => {
+        setResult(r.summary + (r.errors.length ? " " + r.errors.join("; ") : ""));
+        refreshHistory();
+      })
+      .catch(fail)
+      .finally(() => setBusy(false));
+  };
+
+  const undoPlan = (id: string) => {
+    setBusy(true);
+    invoke<{ restored: number; errors: string[] }>("ingest_organize_undo", { planId: id })
+      .then((r) => {
+        setResult(`Undo restored ${r.restored} operation(s).` + (r.errors.length ? " " + r.errors.join("; ") : ""));
+        refreshHistory();
+      })
+      .catch(fail)
+      .finally(() => setBusy(false));
+  };
+
+  const restoreItem = (id: number) => {
+    setBusy(true);
+    invoke("ingest_quarantine_restore", { id, confirm: true })
+      .then(() => {
+        setResult("Restored quarantined file.");
+        refreshHistory();
+      })
+      .catch(fail)
+      .finally(() => setBusy(false));
+  };
+
+  const sections = [
+    "Scope & Discovery",
+    "File Touch Policy",
+    "Metadata & Art",
+    "Integrity & Deduplication",
+    "Organize & Quarantine",
+  ];
+
+  const visibleOps = (orgPlan?.ops ?? []).filter((op) => {
+    if (filter === "all") return true;
+    if (filter === "collision") return op.opType === "skip" || !!op.collisionAction;
+    if (filter === "sidecar") return op.action === "sidecar" || op.opType === "sidecar";
+    return op.opType === filter || op.action === filter;
+  });
+
+  const help = (id: string, label: string, does: string, doesNot: string, disk: boolean) =>
+    byId.get(id) ?? fallbackCap(id, label, does, doesNot, disk);
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -197,7 +447,7 @@ export function IngestPanel({
         </div>
         <p>
           A zero-touch pass is the safe starting point. It catalogs your files without changing them.
-          You can later add tag edits, repair or organize without importing again.
+          Organize, rename, copy and quarantine are a separate preview, then confirm, then undo.
         </p>
         <div className="tabs">
           <button type="button" className={"tab" + (mode === "basic" ? " active" : "")} onClick={() => setMode("basic")}>
@@ -216,7 +466,13 @@ export function IngestPanel({
                 type="button"
                 className={"preset-card" + (opts.preset === p.id ? " on" : "") + (!p.implemented ? " soon" : "")}
                 title={p.does + " " + p.does_not}
-                onClick={() => p.implemented && setOpts(applyPreset(p.id))}
+                onClick={() => {
+                  if (!p.implemented) return;
+                  const next = applyPreset(p.id);
+                  setOpts(next.opts);
+                  setOrg(next.org);
+                  setOrgPlan(null);
+                }}
               >
                 <span className="preset-title">
                   {p.label} <Tip cap={p} />
@@ -251,7 +507,12 @@ export function IngestPanel({
                       );
                     }
                     if (o.kind === "radio" && o.id.startsWith("file_touch_")) {
-                      const value = o.id === "file_touch_zero" ? "zero_touch" : o.id.replace("file_touch_", "");
+                      const value =
+                        o.id === "file_touch_zero"
+                          ? "zero_touch"
+                          : o.id === "file_touch_rename"
+                            ? "rename"
+                            : o.id.replace("file_touch_", "");
                       return (
                         <label key={o.id} className={"opt-row" + (!o.implemented ? " soon" : "")} title={o.does + " " + o.does_not}>
                           <input
@@ -259,10 +520,16 @@ export function IngestPanel({
                             name="file_touch"
                             checked={opts.file_touch === value}
                             disabled={!o.implemented}
-                            onChange={() => o.implemented && set({ file_touch: value })}
+                            onChange={() => {
+                              if (!o.implemented) return;
+                              set({ file_touch: value, preset: "custom" });
+                              if (value === "zero_touch") setO({ mode: "leave_in_place" });
+                              if (value === "organize") setO({ mode: "move_into_template" });
+                              if (value === "copy") setO({ mode: "copy_to_managed_folder" });
+                              if (value === "rename") setO({ mode: "rename_in_place" });
+                            }}
                           />
                           {o.label} <Tip cap={o} />
-                          {!o.implemented && <span className="muted"> preview only</span>}
                         </label>
                       );
                     }
@@ -275,6 +542,30 @@ export function IngestPanel({
                             name="integrity"
                             checked={opts.integrity_depth === value}
                             onChange={() => set({ integrity_depth: value })}
+                          />
+                          {o.label} <Tip cap={o} />
+                        </label>
+                      );
+                    }
+                    if (o.kind === "text" || o.kind === "select") {
+                      return null;
+                    }
+                    if (section === "Organize & Quarantine") {
+                      const keyMap: Record<string, keyof OrganizeOpts> = {
+                        preserve_sidecars: "preserveSidecars",
+                        backup_journal: "backupJournal",
+                        cleanup_empty_dirs: "cleanupEmptyDirs",
+                        quarantine_duplicates: "quarantineDuplicates",
+                        quarantine_unplayable: "quarantineUnplayable",
+                      };
+                      const key = keyMap[o.id];
+                      if (!key) return null;
+                      return (
+                        <label key={o.id} className="opt-row" title={o.does + " " + o.does_not}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(org[key])}
+                            onChange={(e) => setO({ [key]: e.target.checked } as Partial<OrganizeOpts>)}
                           />
                           {o.label} <Tip cap={o} />
                         </label>
@@ -299,6 +590,163 @@ export function IngestPanel({
           </div>
         )}
 
+        {organizing && (
+          <div className="organize-box">
+            <h4>Organize preview</h4>
+            <label className="opt-row">
+              Folder template
+              <Tip
+                cap={help(
+                  "folder_template",
+                  "Folder template",
+                  "Builds destination folders from tags.",
+                  "Does not write until you confirm.",
+                  true,
+                )}
+              />
+            </label>
+            <input
+              className="wide"
+              value={org.folderTemplate}
+              onChange={(e) => setO({ folderTemplate: e.target.value })}
+            />
+            <div className="preset-row">
+              {FOLDER_PRESETS.map((p) => (
+                <button key={p.value} type="button" onClick={() => setO({ folderTemplate: p.value })}>
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <label className="opt-row">
+              Filename template
+              <Tip
+                cap={help(
+                  "filename_template",
+                  "Filename template",
+                  "Renames the file stem from tags.",
+                  "Does not change tags inside the file.",
+                  true,
+                )}
+              />
+            </label>
+            <input
+              className="wide"
+              value={org.filenameTemplate}
+              onChange={(e) => setO({ filenameTemplate: e.target.value })}
+            />
+            <div className="preset-row">
+              {FILE_PRESETS.map((p) => (
+                <button key={p.value} type="button" onClick={() => setO({ filenameTemplate: p.value })}>
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <p className="muted">Example: {orgPlan?.example || examplePath(org.folderTemplate, org.filenameTemplate)}</p>
+            <label className="opt-row">
+              Collision policy
+              <Tip
+                cap={help(
+                  "collision",
+                  "Collision policy",
+                  "Never overwrites a file.",
+                  "Does not silently replace an existing file.",
+                  true,
+                )}
+              />
+              <select value={org.collision} onChange={(e) => setO({ collision: e.target.value })}>
+                <option value="skip">Skip</option>
+                <option value="append_number">Append number (2)</option>
+                <option value="quarantine_duplicate">Quarantine duplicate</option>
+              </select>
+            </label>
+            {(organizeMode(opts, org) === "move_into_template" || organizeMode(opts, org) === "copy_to_managed_folder") && (
+              <div className="ingest-target">
+                <span>Target folder: {org.targetRoot || "choose a folder"}</span>
+                <button type="button" onClick={() => void pickPath("targetRoot")}>
+                  Choose target…
+                </button>
+                <HelpTip
+                  label="Target folder"
+                  does="Organize and copy write into this folder after you confirm."
+                  doesNot="Does not change files until Confirm & Apply. Copy leaves originals untouched."
+                  touchesDisk={true}
+                  usesNetwork={false}
+                />
+              </div>
+            )}
+            {(org.quarantineDuplicates || org.quarantineUnplayable || organizeMode(opts, org) === "quarantine" || org.collision === "quarantine_duplicate") && (
+              <div className="ingest-target">
+                <span>Quarantine folder: {org.quarantineRoot || "choose a folder"}</span>
+                <button type="button" onClick={() => void pickPath("quarantineRoot")}>
+                  Choose quarantine…
+                </button>
+                <HelpTip
+                  label="Quarantine folder"
+                  does="Moves flagged files here and writes a JSON note for each one. Undo or Restore puts them back."
+                  doesNot="Never permanently deletes a file."
+                  touchesDisk={true}
+                  usesNetwork={false}
+                />
+              </div>
+            )}
+            {mode === "basic" && (
+              <>
+                <label className="opt-row">
+                  <input
+                    type="checkbox"
+                    checked={org.preserveSidecars}
+                    onChange={(e) => setO({ preserveSidecars: e.target.checked })}
+                  />
+                  Preserve sidecar files
+                  <Tip
+                    cap={help(
+                      "preserve_sidecars",
+                      "Preserve sidecar files",
+                      "Carries .lrc, cover.jpg and similar files with the tracks.",
+                      "Does not invent sidecars that are not already on disk.",
+                      true,
+                    )}
+                  />
+                </label>
+                <label className="opt-row">
+                  <input
+                    type="checkbox"
+                    checked={org.backupJournal}
+                    onChange={(e) => setO({ backupJournal: e.target.checked })}
+                  />
+                  Backup journal before mutating
+                  <Tip
+                    cap={help(
+                      "backup_journal",
+                      "Backup journal",
+                      "Copies or hardlinks each file into the app data folder before a move.",
+                      "Does not replace Undo.",
+                      true,
+                    )}
+                  />
+                </label>
+                <label className="opt-row">
+                  <input
+                    type="checkbox"
+                    checked={org.cleanupEmptyDirs}
+                    onChange={(e) => setO({ cleanupEmptyDirs: e.target.checked })}
+                  />
+                  Remove empty folders after moves
+                  <Tip
+                    cap={help(
+                      "cleanup_empty_dirs",
+                      "Empty-folder cleanup",
+                      "Removes folders that became empty after a move. Undo recreates them.",
+                      "Never deletes a non-empty folder or a library root.",
+                      true,
+                    )}
+                  />
+                </label>
+              </>
+            )}
+          </div>
+        )}
+
         <div className="ingest-target">
           <span>
             Target:{" "}
@@ -320,14 +768,92 @@ export function IngestPanel({
           )}
           {byId.get("zero_touch") && <Tip cap={byId.get("zero_touch")!} />}
         </div>
-        {plan && <p className="muted">{plan}</p>}
-        <div className="ff-buttons">
+        {planNote && <p className="muted">{planNote}</p>}
+        {error && <p className="ingest-error">{error}</p>}
+        {result && <p>{result}</p>}
+
+        {orgPlan && (
+          <div className="organize-preview">
+            <div className="preset-row">
+              {["all", "move", "copy", "rename", "sidecar", "quarantine", "collision"].map((f) => (
+                <button key={f} type="button" className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
+                  {f}
+                </button>
+              ))}
+            </div>
+            <p className="muted">
+              Move {orgPlan.counts.moveCount} · Copy {orgPlan.counts.copy} · Rename {orgPlan.counts.rename} · Sidecar{" "}
+              {orgPlan.counts.sidecar} · Quarantine {orgPlan.counts.quarantine} · Skip {orgPlan.counts.skip}
+            </p>
+            <div className="diff-table">
+              <div className="diff-head">
+                <span>Action</span>
+                <span>Before</span>
+                <span>After</span>
+              </div>
+              {visibleOps.map((op) => (
+                <div key={op.seq} className="diff-row">
+                  <span>{op.action || op.opType}</span>
+                  <span title={op.srcPath ?? ""}>{op.srcPath ?? "—"}</span>
+                  <span title={op.dstPath ?? ""}>{op.dstPath ?? op.reason ?? "—"}</span>
+                </div>
+              ))}
+            </div>
+            {orgPlan.warnings.length > 0 && <p className="muted">{orgPlan.warnings.join(" ")}</p>}
+            <div className="ff-buttons">
+              <button type="button" className="primary" onClick={applyPlan} disabled={busy}>
+                Confirm & Apply
+              </button>
+              <button type="button" onClick={() => undoPlan(orgPlan.id)} disabled={busy}>
+                Undo
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(history.length > 0 || quarantine.length > 0) && (
+          <div className="organize-history">
+            <h4>Recent plans</h4>
+            {history.map((p) => (
+              <div key={p.id} className="opt-row">
+                <span>
+                  {p.id.slice(0, 8)} · {p.status}
+                </span>
+                {(p.status === "applied" || p.status === "partial") && (
+                  <button type="button" onClick={() => undoPlan(p.id)} disabled={busy}>
+                    Undo
+                  </button>
+                )}
+              </div>
+            ))}
+            {quarantine.length > 0 && <h4>Quarantine</h4>}
+            {quarantine.map((q) => (
+              <div key={q.id} className="opt-row">
+                <span title={q.originalPath}>
+                  {q.reason}: {q.originalPath}
+                </span>
+                <button type="button" onClick={() => restoreItem(q.id)} disabled={busy}>
+                  Restore
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="ff-buttons ingest-actions">
           <button type="button" onClick={runPlan} disabled={busy}>
             Preview plan
           </button>
-          <button type="button" className="primary" onClick={run} disabled={busy || opts.file_touch !== "zero_touch"}>
-            Run zero-touch pass
-          </button>
+          {!organizing && (
+            <button
+              type="button"
+              className="primary"
+              onClick={run}
+              disabled={busy || opts.file_touch !== "zero_touch"}
+            >
+              Run zero-touch pass
+            </button>
+          )}
         </div>
       </div>
     </div>
