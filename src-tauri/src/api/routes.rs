@@ -154,6 +154,13 @@ fn route(app: &App, req: &Req) -> R {
             serde_json::to_value(app.ingest_duplicates()?).map_err(ser)
         }
         ("GET", ["ingest", "export"]) => ingest_export(app, q),
+        ("POST", ["ingest", "organize", "plan"]) => organize_plan(app, b),
+        ("GET", ["ingest", "organize", "plans"]) => organize_plans(app, q),
+        ("GET", ["ingest", "organize", "plans", id]) => organize_get(app, id),
+        ("POST", ["ingest", "organize", "plans", id, "apply"]) => organize_apply(app, id, b),
+        ("POST", ["ingest", "organize", "plans", id, "undo"]) => organize_undo(app, id),
+        ("GET", ["ingest", "quarantine"]) => Ok(json!({ "items": app.quarantine_list()? })),
+        ("POST", ["ingest", "quarantine", id, "restore"]) => quarantine_restore(app, id, b),
         ("POST", ["library", "itunes"]) => itunes_import(app, b),
         ("GET", ["devices"]) => devices(app),
         ("POST", ["devices", "select"]) => select_device(app, b),
@@ -656,6 +663,36 @@ fn ingest_plan(app: &App, b: &Value) -> R {
 
 fn ingest_run(app: &App, b: &Value) -> R {
     app.ingest_start(b).map_err(|e| err(400, e))
+}
+
+fn organize_plan(app: &App, b: &Value) -> R {
+    serde_json::to_value(app.organize_plan(b)?).map_err(ser)
+}
+
+fn organize_plans(app: &App, q: &HashMap<String, String>) -> R {
+    let limit = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(50);
+    Ok(json!({ "plans": app.organize_plans(limit)? }))
+}
+
+fn organize_get(app: &App, id: &str) -> R {
+    serde_json::to_value(app.organize_get(id)?).map_err(ser)
+}
+
+fn organize_apply(app: &App, id: &str, b: &Value) -> R {
+    let confirm = b.get("confirm").and_then(Value::as_bool).unwrap_or(false);
+    serde_json::to_value(app.organize_apply(id, confirm)?).map_err(ser)
+}
+
+fn organize_undo(app: &App, id: &str) -> R {
+    serde_json::to_value(app.organize_undo(id)?).map_err(ser)
+}
+
+fn quarantine_restore(app: &App, id: &str, b: &Value) -> R {
+    let id: i64 = id
+        .parse()
+        .map_err(|_| err(400, "quarantine id must be a number"))?;
+    let confirm = b.get("confirm").and_then(Value::as_bool).unwrap_or(false);
+    serde_json::to_value(app.quarantine_restore(id, confirm)?).map_err(ser)
 }
 
 fn ingest_export(app: &App, q: &HashMap<String, String>) -> R {

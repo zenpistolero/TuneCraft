@@ -76,6 +76,13 @@ tunecraft ingest run ['{"preset":"health_audit","scope":"folder","paths":["/musi
 tunecraft ingest status
 tunecraft ingest duplicates
 tunecraft ingest export --report problems|duplicates --format csv|json
+tunecraft ingest organize plan ['{"mode":"rename_in_place"}']
+tunecraft ingest organize plans
+tunecraft ingest organize show <planId>
+tunecraft ingest organize apply <planId> --confirm
+tunecraft ingest organize undo <planId>
+tunecraft ingest quarantine list
+tunecraft ingest quarantine restore <id> --confirm
 tunecraft events                          prints playback changes as JSON lines
 tunecraft mcp                             the MCP server (below)
 ```
@@ -100,7 +107,7 @@ Exit codes: 0 ok, 1 the app refused or failed, 2 the app cannot be found (not ru
 
 **Cursor** (`~/.cursor/mcp.json` or the project's `.cursor/mcp.json`): the same `mcpServers` block. For another data folder add `"env": { "TUNECRAFT_DATA_DIR": "..." }`.
 
-Tools: `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `set_shuffle`, `set_repeat`, `set_replaygain`, `get_queue`, `queue_add`, `queue_play_next`, `queue_remove`, `queue_move`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_playlist_folders`, `create_playlist_folder`, `update_playlist_folder`, `delete_playlist_folder`, `move_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`, `list_library`, `add_library_folder`, `remove_library_folder`, `scan_library`, `import_playlist`, `import_itunes`, `plan_tags`, `apply_tags`, `undo_tags`, `tag_history`, `ingest_capabilities`, `ingest_plan`, `ingest_run`, `ingest_status`, `ingest_duplicates`, `ingest_export`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
+Tools: `get_status`, `play`, `pause`, `resume`, `stop`, `next`, `previous`, `seek`, `set_volume`, `set_shuffle`, `set_repeat`, `set_replaygain`, `get_queue`, `queue_add`, `queue_play_next`, `queue_remove`, `queue_move`, `queue_clear`, `search_tracks`, `search_albums`, `get_track`, `set_rating`, `set_favorite`, `set_custom_field`, `list_playlists`, `get_playlist_tracks`, `create_playlist`, `update_playlist`, `add_to_playlist`, `delete_playlist`, `list_playlist_folders`, `create_playlist_folder`, `update_playlist_folder`, `delete_playlist_folder`, `move_playlist`, `list_output_devices`, `select_output_device`, `fetch_art`, `list_library`, `add_library_folder`, `remove_library_folder`, `scan_library`, `import_playlist`, `import_itunes`, `plan_tags`, `apply_tags`, `undo_tags`, `tag_history`, `ingest_capabilities`, `ingest_plan`, `ingest_run`, `ingest_status`, `ingest_duplicates`, `ingest_export`, `ingest_plan_organize`, `ingest_list_organize_plans`, `ingest_get_organize_plan`, `ingest_apply_organize`, `ingest_undo_organize`, `ingest_list_quarantine`, `ingest_restore_quarantine`. Each has a JSON schema and a description (the playlist tools describe the smart-rule format). Track results are trimmed to the useful fields (stars, seconds, counts); pass `"full": true` to `search_tracks` for everything. A failed call comes back with `isError: true` and the reason.
 
 `fetch_art` looks up covers from MusicBrainz and the Cover Art Archive. With no arguments it returns progress. `albumArtist` and `album` fetch that album now. `missing: true` starts the background search for albums that have no cover (`retryNone` searches again where an earlier search found nothing). `cancel: true` stops that search after the current album. It is refused while Online covers is off in the app, and it does not turn that setting on. The same one-request-per-second MusicBrainz limit applies. Images are cached in the app data folder; music files are never written, and local art still wins for display.
 
@@ -164,6 +171,13 @@ Base `http://127.0.0.1:<port>/v1`, JSON in and out, `Authorization: Bearer <toke
 | GET `/ingest/status` | | running, phase, progress, error, summary |
 | GET `/ingest/duplicates` | | bit-for-bit groups (`exact`) and audio-identical groups (`audio`) |
 | GET `/ingest/export` | `report=problems\|duplicates`, `format=csv\|json` | report text |
+| POST `/ingest/organize/plan` | organize options (`mode`, templates, folders, collision, …) | preview plan; music files are not written |
+| GET `/ingest/organize/plans` | `limit` | saved organize plans |
+| GET `/ingest/organize/plans/{id}` | | one saved plan |
+| POST `/ingest/organize/plans/{id}/apply` | `{"confirm":true}` | apply a previewed plan; refused unless `confirm` is true |
+| POST `/ingest/organize/plans/{id}/undo` | | reverse an applied plan |
+| GET `/ingest/quarantine` | | files currently in quarantine |
+| POST `/ingest/quarantine/{id}/restore` | `{"confirm":true}` | restore one quarantined file |
 
 `/art/fetch` returns 403 while Online covers is off (it does not turn the setting on), 404 when the named album is not in the library, and 409 when a search is already running. One album returns `{outcome, confidence, releaseId, hasLocal, status}` where `outcome` is `applied` (confident match, saved), `review` (likely match, waiting in the app) or `none`. A `missing` request returns immediately with `{started: true}`; poll `GET /art` for progress. MusicBrainz stays at about one request per second. Downloaded images stay in the app data folder. Music files are never written, and an album that already has local art still shows that art (`hasLocal: true`).
 
@@ -185,7 +199,7 @@ Rating is 0-100 (20 per star) inside rules. Text fields: title, artist, album_ar
 ## Not done yet
 
 - OS media controls publish now-playing metadata and answer media keys when the platform session is available; they no-op in headless environments.
-- File-organization endpoints (rename, move, delete) are not built yet; they will use the same preview and undo rules as tag editing.
+- Organize, rename, copy and quarantine use plan → preview → confirm → undo. Files are never permanently deleted. Acoustic fingerprinting is still upcoming.
 - The event stream is one-way and has no authentication beyond the same bearer token.
 - Playback endpoints open the sound card on first use, like the UI.
 - Stopping the API while someone is connected to `/events` closes that stream within a second.

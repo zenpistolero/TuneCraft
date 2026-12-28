@@ -442,6 +442,67 @@ pub fn definitions() -> Vec<Value> {
             ),
         ),
         tool(
+            "ingest_plan_organize",
+            "Preview an organize, rename, copy or quarantine plan. Does not write music files. Modes: leave_in_place, rename_in_place, move_into_template, copy_to_managed_folder, quarantine. Apply needs the returned plan id and confirm:true.",
+            json!({ "type": "object", "properties": {
+                    "mode": {"type": "string"},
+                    "paths": {"type": "array", "items": {"type": "string"}},
+                    "ids": {"type": "array", "items": {"type": "integer"}},
+                    "targetRoot": {"type": "string"},
+                    "quarantineRoot": {"type": "string"},
+                    "folderTemplate": {"type": "string"},
+                    "filenameTemplate": {"type": "string"},
+                    "collision": {"type": "string"},
+                    "preserveSidecars": {"type": "boolean"},
+                    "backupJournal": {"type": "boolean"},
+                    "cleanupEmptyDirs": {"type": "boolean"},
+                    "quarantineDuplicates": {"type": "boolean"},
+                    "quarantineUnplayable": {"type": "boolean"}
+                }, "additionalProperties": true }),
+        ),
+        tool(
+            "ingest_list_organize_plans",
+            "List saved organize plans, newest first.",
+            obj(json!({"limit": {"type": "integer"}}), &[]),
+        ),
+        tool(
+            "ingest_get_organize_plan",
+            "Show one saved organize plan, including the before/after operations.",
+            obj(json!({"planId": {"type": "string"}}), &["planId"]),
+        ),
+        tool(
+            "ingest_apply_organize",
+            "Apply a previewed organize plan. Requires planId and confirm:true. Journals every disk operation so ingest_undo_organize can reverse it. Never overwrites or permanently deletes a user file.",
+            obj(
+                json!({
+                    "planId": {"type": "string"},
+                    "confirm": {"type": "boolean", "description": "Must be true to write files"}
+                }),
+                &["planId", "confirm"],
+            ),
+        ),
+        tool(
+            "ingest_undo_organize",
+            "Undo an applied organize plan: restore moved, renamed and quarantined files and database paths. Copied files are removed only when unchanged.",
+            obj(json!({"planId": {"type": "string"}}), &["planId"]),
+        ),
+        tool(
+            "ingest_list_quarantine",
+            "List files currently in quarantine, with original path and reason.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "ingest_restore_quarantine",
+            "Restore one quarantined file to its original path. Requires id and confirm:true. Never permanently deletes.",
+            obj(
+                json!({
+                    "id": {"type": "integer"},
+                    "confirm": {"type": "boolean"}
+                }),
+                &["id", "confirm"],
+            ),
+        ),
+        tool(
             "fetch_art",
             "Look up album cover art online (MusicBrainz and the Cover Art Archive). With albumArtist and album, fetches that one album now. With missing: true, starts the background search for every album that has no cover (retryNone also searches again where an earlier search found nothing). With cancel: true, stops that search after the current album. With no arguments, returns progress and how many covers are saved. Refused while Online covers is off in the app; this tool does not turn that on. Music files are never written (images stay in the app data folder). Local art still wins for display. MusicBrainz is limited to about one request per second.",
             obj(
@@ -466,6 +527,10 @@ fn need_i64(args: &Value, k: &str) -> Result<i64, String> {
     args.get(k)
         .and_then(Value::as_i64)
         .ok_or_else(|| format!("{k} is required (a number)"))
+}
+
+fn need_s(args: &Value, k: &str) -> Result<String, String> {
+    s(args, k).ok_or_else(|| format!("{k} is required"))
 }
 
 fn track_arg(args: &Value) -> Result<String, String> {
@@ -708,6 +773,49 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
                 query(&[("report", s(args, "report")), ("format", s(args, "format")),])
             ),
             None,
+        ),
+        "ingest_plan_organize" => ("POST", "/v1/ingest/organize/plan".into(), body()),
+        "ingest_list_organize_plans" => (
+            "GET",
+            format!(
+                "/v1/ingest/organize/plans{}",
+                query(&[("limit", num_s(args, "limit"))])
+            ),
+            None,
+        ),
+        "ingest_get_organize_plan" => (
+            "GET",
+            format!(
+                "/v1/ingest/organize/plans/{}",
+                enc(&need_s(args, "planId")?)
+            ),
+            None,
+        ),
+        "ingest_apply_organize" => (
+            "POST",
+            format!(
+                "/v1/ingest/organize/plans/{}/apply",
+                enc(&need_s(args, "planId")?)
+            ),
+            Some(
+                json!({ "confirm": args.get("confirm").and_then(Value::as_bool).unwrap_or(false) }),
+            ),
+        ),
+        "ingest_undo_organize" => (
+            "POST",
+            format!(
+                "/v1/ingest/organize/plans/{}/undo",
+                enc(&need_s(args, "planId")?)
+            ),
+            Some(json!({})),
+        ),
+        "ingest_list_quarantine" => ("GET", "/v1/ingest/quarantine".into(), None),
+        "ingest_restore_quarantine" => (
+            "POST",
+            format!("/v1/ingest/quarantine/{}/restore", need_i64(args, "id")?),
+            Some(
+                json!({ "confirm": args.get("confirm").and_then(Value::as_bool).unwrap_or(false) }),
+            ),
         ),
         "fetch_art" => {
             if args.get("cancel").and_then(Value::as_bool).unwrap_or(false) {

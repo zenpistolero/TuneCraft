@@ -1,11 +1,15 @@
-//! Read-only ingest and forensic audit.
+//! Ingest, forensic audit, and the safe file organizer.
 //!
-//! A pass catalogs music into the SQLite library, optionally hashes files, optionally
-//! deep-decodes streams, and reports duplicates and problems. Music files are opened for
-//! reading only. Writers (tag write-back, organize, copy) are listed as coming soon and refused.
+//! A catalog pass reads music files only. Organize, rename, copy and quarantine are a
+//! separate plan → preview → confirm → undo flow; they never run as part of the default
+//! zero-touch pass. Tag write-back and acoustic fingerprinting stay coming soon.
 
+pub mod fsops;
 pub mod integrity;
 pub mod options;
+pub mod organize;
+pub mod sidecar;
+pub mod template;
 
 use std::fs::File;
 use std::io::Read;
@@ -110,11 +114,16 @@ impl Default for IngestState {
 /// Dry-run: validate paths and report what a pass would do. Does not scan.
 pub fn plan(options: &IngestOptions, library_folders: &[String]) -> Result<Value, String> {
     if let Some(bad) = options.unimplemented_writers().first() {
+        let hint = if bad.contains("organize") || bad.contains("copy") {
+            format!("{bad}. A catalog pass stays read-only.")
+        } else {
+            format!("{bad} is not built yet; run a zero-touch catalog first")
+        };
         return Ok(json!({
             "ok": false,
             "touches_disk": options.touches_disk(),
             "uses_network": options.uses_network(),
-            "error": format!("{bad} is not built yet; run a zero-touch catalog first"),
+            "error": hint,
             "options": options,
         }));
     }
@@ -231,10 +240,7 @@ pub fn run_sync(
     state: Option<&IngestState>,
 ) -> Result<IngestSummary, String> {
     if !options.unimplemented_writers().is_empty() {
-        return Err(format!(
-            "{} is not built yet",
-            options.unimplemented_writers().join(", ")
-        ));
+        return Err(options.unimplemented_writers().join(", ").to_string());
     }
     let started = Instant::now();
     set_phase(state, "scanning", 0, 0);
@@ -676,11 +682,32 @@ mod tests {
     #[test]
     fn coming_soon_writers_are_refused() {
         let opts = IngestOptions {
+            fingerprint: true,
+            ..IngestOptions::default()
+        };
+        let preview = plan(&opts, &["/music".into()]).unwrap();
+        assert_eq!(preview["ok"], false);
+        let tags = IngestOptions {
+            write_tags: true,
+            ..IngestOptions::default()
+        };
+        let preview = plan(&tags, &["/music".into()]).unwrap();
+        assert_eq!(preview["ok"], false);
+    }
+
+    #[test]
+    fn organize_on_a_catalog_plan_points_to_the_organize_flow() {
+        let opts = IngestOptions {
             organize: true,
             ..IngestOptions::default()
         };
-        let plan = plan(&opts, &["/music".into()]).unwrap();
-        assert_eq!(plan["ok"], false);
-        assert_eq!(plan["touches_disk"], true);
+        let preview = plan(&opts, &["/music".into()]).unwrap();
+        assert_eq!(preview["ok"], false);
+        assert_eq!(preview["touches_disk"], true);
+        let err = preview["error"].as_str().unwrap_or("");
+        assert!(
+            err.contains("organize") || err.contains("plan"),
+            "{preview}"
+        );
     }
 }

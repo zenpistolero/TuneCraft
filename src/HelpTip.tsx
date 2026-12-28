@@ -17,6 +17,13 @@ export function HelpTip({
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
   useEffect(() => {
+    const closeOthers = (e: Event) => {
+      if ((e as CustomEvent<HTMLSpanElement | null>).detail !== box.current) setOpen(false);
+    };
+    window.addEventListener("tunecraft-helptip", closeOthers);
+    return () => window.removeEventListener("tunecraft-helptip", closeOthers);
+  }, []);
+  useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
@@ -36,7 +43,11 @@ export function HelpTip({
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          setOpen((v) => !v);
+          setOpen((v) => {
+            const next = !v;
+            if (next) window.dispatchEvent(new CustomEvent("tunecraft-helptip", { detail: box.current }));
+            return next;
+          });
         }}
       >
         i

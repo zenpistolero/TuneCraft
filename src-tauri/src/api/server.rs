@@ -926,4 +926,96 @@ mod tests {
         assert!(exp["text"].as_str().unwrap().contains("kind,hash,path"));
         std::fs::remove_dir_all(music).ok();
     }
+
+    #[test]
+    fn organize_plan_apply_and_undo() {
+        let h = fixture("organize");
+        let (code, caps) = call(&h, "GET", "/v1/ingest/capabilities", "");
+        assert_eq!(code, 200, "{caps}");
+        assert!(
+            caps["presets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| { p["id"] == "organize" && p["implemented"] == true })
+        );
+
+        let music = std::env::temp_dir().join(format!(
+            "tunecraft-api-organize-music-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&music).unwrap();
+        write_wav(&music.join("messy.wav"), 90);
+        let body = format!(
+            r#"{{"preset":"zero_touch","scope":"folder","paths":["{}"],"watch_folders":false,"audio_hash":false}}"#,
+            music.display().to_string().replace('\\', "\\\\")
+        );
+        let (code, started) = call(&h, "POST", "/v1/ingest/run", &body);
+        assert_eq!(code, 200, "{started}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let (_, st) = call(&h, "GET", "/v1/ingest/status", "");
+            if st["running"] == false && st["phase"] != "starting" {
+                assert_eq!(st["phase"], "done", "{st}");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{st}");
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+
+        let plan_body = format!(
+            r#"{{"mode":"rename_in_place","paths":["{}"],"filenameTemplate":"{{track2}} - {{title}}.{{ext}}"}}"#,
+            music.display().to_string().replace('\\', "\\\\")
+        );
+        let (code, plan) = call(&h, "POST", "/v1/ingest/organize/plan", &plan_body);
+        assert_eq!(code, 200, "{plan}");
+        let plan_id = plan["id"].as_str().unwrap().to_string();
+        assert!(music.join("messy.wav").exists(), "plan must not write");
+
+        let (code, refused) = call(
+            &h,
+            "POST",
+            &format!("/v1/ingest/organize/plans/{plan_id}/apply"),
+            r#"{"confirm":false}"#,
+        );
+        assert_eq!(code, 400, "{refused}");
+
+        let (code, applied) = call(
+            &h,
+            "POST",
+            &format!("/v1/ingest/organize/plans/{plan_id}/apply"),
+            r#"{"confirm":true}"#,
+        );
+        assert_eq!(code, 200, "{applied}");
+        assert!(
+            applied["errors"].as_array().unwrap().is_empty(),
+            "{applied}"
+        );
+
+        let (code, listed) = call(&h, "GET", "/v1/ingest/organize/plans", "");
+        assert_eq!(code, 200, "{listed}");
+        assert!(
+            listed["plans"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == plan_id)
+        );
+
+        let (code, undone) = call(
+            &h,
+            "POST",
+            &format!("/v1/ingest/organize/plans/{plan_id}/undo"),
+            "{}",
+        );
+        assert_eq!(code, 200, "{undone}");
+        assert!(
+            music.join("messy.wav").exists(),
+            "undo should restore the original name"
+        );
+
+        let (code, q) = call(&h, "GET", "/v1/ingest/quarantine", "");
+        assert_eq!(code, 200, "{q}");
+        std::fs::remove_dir_all(music).ok();
+    }
 }

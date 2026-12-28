@@ -30,7 +30,10 @@ Keep ratings, favorites, counts, custom fields and playlist membership when file
 - macOS and Linux builds and installers, bug-bash against real libraries, device/sample-rate/Bluetooth edge cases
 
 ## Ingest engine part 1 (built)
-Read-only catalog and forensic audit, with a Basic / Advanced Ingest panel. Zero-touch is the default: music files are opened for reading only. Whole-drive scans skip OS/system folders. Optional deep-decode integrity (symphonia), audio-content hashes, bit-for-bit SHA-256 (`file_hash`, schema 11), duplicate groups, and CSV/JSON export. The same pass is available from the HTTP API (`/v1/ingest/*`), `tunecraft ingest`, and MCP (`ingest_*`). Tag write-back, organize, copy, and fingerprint ingest passes are listed as coming soon and refused if requested.
+Read-only catalog and forensic audit, with a Basic / Advanced Ingest panel. Zero-touch is the default: music files are opened for reading only. Whole-drive scans skip OS/system folders. Optional deep-decode integrity (symphonia), audio-content hashes, bit-for-bit SHA-256 (`file_hash`, schema 11), duplicate groups, and CSV/JSON export. The same pass is available from the HTTP API (`/v1/ingest/*`), `tunecraft ingest`, and MCP (`ingest_*`). Tag write-back and fingerprint ingest passes are listed as coming soon and refused if requested.
+
+## Ingest engine part 2 (built)
+Safe file organizer, renamer, copy-to-managed-folder and quarantine. Modes: leave in place (default), rename in place, move into a template, copy to a managed folder. Templates use `{album_artist}`, `{artist}`, `{album}`, `{year}`, `{disc}`, `{track}`, `{title}`, `{ext}`, `{genre}` with sanitization for Windows reserved names and illegal characters. Sidecars can travel with tracks. Collisions never overwrite. Quarantine keeps a JSON note and never permanently deletes. Every write is plan → preview → confirm → undo (schema 12). Same flow on the HTTP API (`/v1/ingest/organize/*`), `tunecraft ingest organize`, and MCP (`ingest_*_organize`).
 
 ## Phase 3 — v0.5 (+6–8 weeks)
 - File organizer/renamer with preview + undo, duplicate finder, MusicBrainz tagging with a review screen
@@ -54,7 +57,7 @@ Goes on top of the Phase 3 organizer, renamer, duplicate finder and MusicBrainz 
 
 ## Agent control (built)
 One local API core (localhost HTTP + server-sent events, off by default, bearer token) that owns playback and library actions, with thin layers on top. See [docs/AGENT_CONTROL.md](docs/AGENT_CONTROL.md).
-- **MCP server:** done. `tunecraft mcp` exposes 55 tools (play, pause, next, queue, ReplayGain, search, rate, favorite, custom fields, playlists, playlist folders, devices, `fetch_art`, tag plan/apply/undo/history, ingest capabilities/plan/run/status/duplicates/export).
+- **MCP server:** done. `tunecraft mcp` exposes 62 tools (play, pause, next, queue, ReplayGain, search, rate, favorite, custom fields, playlists, playlist folders, devices, `fetch_art`, tag plan/apply/undo/history, ingest capabilities/plan/run/status/duplicates/export, organize plan/apply/undo, quarantine list/restore).
 - **`tunecraft` CLI:** done. Talks to the running app through the same API; `--json` for agents. `fetch-art` looks up album covers (one album, or the background search for albums that have none).
 - **OS media controls:** done. SMTC (System Media Transport Controls) on Windows, MPRIS (Media Player Remote Interfacing Specification) on Linux, Now Playing on macOS. Headless environments no-op.
 - The bring-your-own-key AI playlists and library assistant call the same actions, so they get the same preview and undo rules.
