@@ -20,6 +20,7 @@ mod albums;
 mod browser;
 mod forensic;
 mod onlineart;
+mod organize;
 mod playlists;
 mod problems;
 mod relink;
@@ -30,6 +31,7 @@ pub use albums::{AlbumRow, ArtSource};
 pub use browser::BrowserFilter;
 pub use forensic::{DupFile, DupGroup, DuplicateReport, duplicates_csv, problems_csv};
 pub use onlineart::{JobAlbum, OnlineArt};
+pub use organize::{OrganizeOpRow, OrganizePlanRow, OrganizeTrack, QuarantineRow};
 pub use playlists::{
     Op, PlaylistFolder, PlaylistInfo, Rule, SmartRules, export_destination, export_destination_in,
     to_m3u8,
@@ -258,6 +260,46 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX file_hash_hash ON file_hash (hash);
     ALTER TABLE tracks ADD COLUMN health TEXT;",
+    "-- File organizer, renamer and quarantine: a plan is the preview, ops are the per-file
+    -- journal, and quarantine_items records files moved aside. Nothing is permanently deleted.
+    CREATE TABLE organize_plans (
+        id TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        plan_json TEXT NOT NULL,
+        options_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('planned', 'applied', 'undone', 'partial')),
+        applied_at INTEGER,
+        undone_at INTEGER
+    );
+    CREATE INDEX organize_plans_created ON organize_plans (created_at DESC);
+    CREATE TABLE organize_ops (
+        id INTEGER PRIMARY KEY,
+        plan_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        op_type TEXT NOT NULL,
+        src_path TEXT,
+        dst_path TEXT,
+        file_hash TEXT,
+        backup_path TEXT,
+        reason TEXT,
+        collision_action TEXT,
+        status TEXT NOT NULL DEFAULT 'planned',
+        error TEXT,
+        UNIQUE (plan_id, seq)
+    );
+    CREATE INDEX organize_ops_plan ON organize_ops (plan_id, seq);
+    CREATE TABLE quarantine_items (
+        id INTEGER PRIMARY KEY,
+        plan_id TEXT,
+        original_path TEXT NOT NULL,
+        quarantine_path TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        file_hash TEXT,
+        sidecar_json TEXT,
+        quarantined_at INTEGER NOT NULL,
+        restored_at INTEGER
+    );
+    CREATE INDEX quarantine_items_open ON quarantine_items (restored_at, quarantined_at DESC);",
 ];
 
 /// One track as read from a file (what the scanner stores).

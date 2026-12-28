@@ -1,5 +1,6 @@
-//! Ingest presets and options. Every implemented pass is read-only on music files.
-//! Coming-soon writers are listed so the mental model is visible, and a plan refuses them.
+//! Ingest presets and options. A catalog pass is read-only on music files.
+//! Organize, rename, copy and quarantine are implemented as a separate confirmed plan.
+//! Tag write-back and fingerprinting stay coming soon and are refused.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -117,9 +118,24 @@ impl IngestOptions {
                 self.preset = "catalog_online_art".into();
                 self.online_art = true;
             }
-            "organize" => {
-                self.preset = "organize".into();
+            "organize" | "copy_organize" | "copy" => {
+                self.preset = if preset == "organize" {
+                    "organize".into()
+                } else {
+                    "copy_organize".into()
+                };
                 self.organize = true;
+                self.file_touch = if preset == "organize" {
+                    "organize".into()
+                } else {
+                    "copy".into()
+                };
+            }
+            "audit_quarantine" | "quarantine" => {
+                self.preset = "audit_quarantine".into();
+                self.integrity_depth = "deep".into();
+                self.file_hash = true;
+                self.audio_hash = true;
             }
             "fingerprint" => {
                 self.preset = "fingerprint".into();
@@ -162,10 +178,10 @@ impl IngestOptions {
             out.push("write tags in place");
         }
         if self.organize || self.file_touch == "organize" {
-            out.push("organize / rename files");
+            out.push("organize / rename files (use ingest organize plan, then confirm)");
         }
         if self.file_touch == "copy" {
-            out.push("copy into a library folder");
+            out.push("copy into a library folder (use ingest organize plan, then confirm)");
         }
         if self.fingerprint {
             out.push("acoustic fingerprint");
@@ -273,7 +289,7 @@ fn cap(
 /// Structured capabilities for the UI, CLI, HTTP API and MCP.
 pub fn capabilities_json(ffmpeg: bool) -> Value {
     json!({
-        "philosophy": "TuneCraft catalogs and audits your library without changing music files. A zero-touch pass is the safe starting point; tag edits, repair and organize can be layered on later without re-importing.",
+        "philosophy": "TuneCraft catalogs and audits your library without changing music files. A zero-touch pass is the safe starting point. Organize, rename, copy and quarantine are a separate plan, preview, confirm and undo flow.",
         "touches_disk": false,
         "presets": presets(),
         "options": options(),
@@ -331,16 +347,42 @@ pub fn presets() -> Vec<Capability> {
             None,
         ),
         cap(
-            "organize",
-            "Organize (preview only, coming soon)",
+            "copy_organize",
+            "Copy & Organize into Managed Folder",
             "preset",
             json!(false),
-            "Future pass: rename and move files from a template, after a preview.",
-            "Will propose a folder layout. Not built yet.",
-            "Does nothing in this version. A zero-touch catalog now can be organized later.",
+            "Copy tracks into a managed folder using a path template, after a preview.",
+            "Copies files into the folder you choose. Originals stay untouched. Sidecars can travel with the copies.",
+            "Does not move, rename or delete the original files. Nothing is written until you confirm the preview.",
             true,
             false,
+            true,
+            None,
+        ),
+        cap(
+            "organize",
+            "Organize / Rename (preview, then confirm)",
+            "preset",
+            json!(false),
+            "Rename or move files from a template after a before/after preview.",
+            "Proposes new paths from tags. Apply runs only after you confirm. Undo restores paths.",
+            "Does not write tags. Does not run as part of a zero-touch catalog.",
+            true,
             false,
+            true,
+            None,
+        ),
+        cap(
+            "audit_quarantine",
+            "Audit & Quarantine Duplicates",
+            "preset",
+            json!(false),
+            "Find exact duplicates and optionally unplayable files, then quarantine extras after a preview.",
+            "Moves flagged files into a quarantine folder you choose, with a JSON note for each file.",
+            "Never permanently deletes a file. One canonical copy of each exact duplicate stays in the library.",
+            true,
+            false,
+            true,
             None,
         ),
         cap(
@@ -520,28 +562,41 @@ pub fn options() -> Vec<Capability> {
         ),
         cap(
             "file_touch_organize",
-            "Organize / rename (coming soon)",
+            "Organize / rename (preview, then confirm)",
             "radio",
             json!(false),
-            "Future: move and rename by a template after a preview.",
-            "Not built yet.",
-            "This ingest pass will not move files.",
+            "Move or rename by a template after a preview.",
+            "Builds an organize plan. Files change only after you confirm. Undo restores paths.",
+            "Does not run inside a zero-touch catalog. Does not write tags.",
             true,
             false,
-            false,
+            true,
             s("File Touch Policy"),
         ),
         cap(
             "file_touch_copy",
-            "Copy into library (coming soon)",
+            "Copy into library (preview, then confirm)",
             "radio",
             json!(false),
-            "Future: copy files into a managed library folder.",
-            "Not built yet.",
-            "This ingest pass will not copy files.",
+            "Copy files into a managed library folder after a preview.",
+            "Copies into the target folder. Originals stay where they are.",
+            "Does not move or delete the source files.",
             true,
             false,
+            true,
+            s("File Touch Policy"),
+        ),
+        cap(
+            "file_touch_rename",
+            "Rename in place (preview, then confirm)",
+            "radio",
+            json!(false),
+            "Rename files inside their current folder using the filename template.",
+            "Renames after a preview and confirm. Matching sidecars can follow.",
+            "Does not move files into a new folder tree.",
+            true,
             false,
+            true,
             s("File Touch Policy"),
         ),
         cap(
@@ -699,6 +754,110 @@ pub fn options() -> Vec<Capability> {
             false,
             true,
             s("Integrity & Deduplication"),
+        ),
+        cap(
+            "folder_template",
+            "Folder template",
+            "text",
+            json!("{album_artist}/{year} - {album}"),
+            "Folder layout under the target root. Tokens: {album_artist} {artist} {album} {year} {genre}.",
+            "Builds destination folders from tags, with fallbacks such as Unknown Artist.",
+            "Does not write until you confirm an organize preview.",
+            true,
+            false,
+            true,
+            s("Organize & Quarantine"),
+        ),
+        cap(
+            "filename_template",
+            "Filename template",
+            "text",
+            json!("{track2} - {title}.{ext}"),
+            "File name pattern. Tokens: {track} {track2} {disc} {disc2} {title} {ext}.",
+            "Renames the file stem from tags. Missing track numbers become 00.",
+            "Does not change tags inside the file.",
+            true,
+            false,
+            true,
+            s("Organize & Quarantine"),
+        ),
+        cap(
+            "collision",
+            "Collision policy",
+            "select",
+            json!("skip"),
+            "What to do when the destination path already exists: skip, append_number, or quarantine_duplicate.",
+            "Never overwrites a file. Skip leaves the source; append_number adds (2); quarantine moves the incoming file aside.",
+            "Does not silently replace an existing file.",
+            true,
+            false,
+            true,
+            s("Organize & Quarantine"),
+        ),
+        cap(
+            "preserve_sidecars",
+            "Preserve sidecar files",
+            "checkbox",
+            json!(true),
+            "Carry .lrc, .cue, cover.jpg and similar files with the tracks they belong to.",
+            "Moves or copies matching sidecars and lists them in the preview and undo journal.",
+            "Does not invent sidecar files that are not already on disk.",
+            true,
+            false,
+            true,
+            s("Organize & Quarantine"),
+        ),
+        cap(
+            "backup_journal",
+            "Backup journal before mutating",
+            "checkbox",
+            json!(false),
+            "Copy or hardlink each file into the app data backup folder before a move or rename.",
+            "Records SHA-256 and keeps a backup copy for the undo journal.",
+            "Does not replace Undo. Copies still leave originals untouched.",
+            true,
+            false,
+            true,
+            s("Organize & Quarantine"),
+        ),
+        cap(
+            "cleanup_empty_dirs",
+            "Remove empty folders after moves",
+            "checkbox",
+            json!(false),
+            "After a move, remove folders that became empty.",
+            "Removes only empty folders, never a library root. Undo recreates them.",
+            "Does not delete folders that still contain files.",
+            true,
+            false,
+            true,
+            s("Organize & Quarantine"),
+        ),
+        cap(
+            "quarantine_duplicates",
+            "Quarantine exact duplicates",
+            "checkbox",
+            json!(false),
+            "Keep one canonical copy of each bit-for-bit duplicate group and quarantine the extras.",
+            "Moves extras into the quarantine folder with a JSON note. Undo puts them back.",
+            "Never permanently deletes a duplicate.",
+            true,
+            false,
+            true,
+            s("Organize & Quarantine"),
+        ),
+        cap(
+            "quarantine_unplayable",
+            "Quarantine unplayable / corrupt / DRM files",
+            "checkbox",
+            json!(false),
+            "Move files the forensic audit marked corrupt, truncated, DRM or unsupported.",
+            "Moves them to quarantine with a reason. They stay recoverable.",
+            "Does not repair or unlock the files.",
+            true,
+            false,
+            true,
+            s("Organize & Quarantine"),
         ),
     ]
 }
