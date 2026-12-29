@@ -1020,6 +1020,42 @@ mod tests {
     }
 
     #[test]
+    fn fingerprint_status_and_results() {
+        let h = fixture("fp");
+        let (code, st) = call(&h, "GET", "/v1/ingest/fingerprint/status", "");
+        assert_eq!(code, 200, "{st}");
+        let (code, results) = call(&h, "GET", "/v1/ingest/fingerprint/results", "");
+        assert_eq!(code, 200, "{results}");
+        let (code, review) = call(&h, "GET", "/v1/ingest/fingerprint/review", "");
+        assert_eq!(code, 200, "{review}");
+        let (code, caps) = call(&h, "GET", "/v1/ingest/capabilities", "");
+        assert_eq!(code, 200, "{caps}");
+        assert!(
+            caps["presets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| { p["id"] == "fingerprint" && p["implemented"] == true })
+        );
+        let (code, started) = call(
+            &h,
+            "POST",
+            "/v1/ingest/fingerprint/run",
+            r#"{"lookup":false}"#,
+        );
+        assert_eq!(code, 200, "{started}");
+        for _ in 0..50 {
+            let (_, st) = call(&h, "GET", "/v1/ingest/fingerprint/status", "");
+            if st["running"] != true {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let (code, lookup) = call(&h, "POST", "/v1/ingest/fingerprint/lookup", "{}");
+        assert_eq!(code, 400, "{lookup}");
+    }
+
+    #[test]
     fn suno_status_capabilities_and_refused_generate() {
         let h = fixture("suno");
         let (code, st) = call(&h, "GET", "/v1/suno/status", "");

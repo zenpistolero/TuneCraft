@@ -5,7 +5,7 @@
 //! id. Before each file is changed, the prior tags and embedded pictures are journaled so the
 //! batch can be undone. Music files are never written from the scanner or from a plan.
 
-mod io;
+pub(crate) mod io;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -139,6 +139,20 @@ pub struct TrackPlan {
     pub cover_after: CoverInfo,
     pub mtime: i64,
     pub size: i64,
+    /// Per-track changes. Empty / default means use the plan-level `changes`.
+    #[serde(default)]
+    pub changes: TagChanges,
+}
+
+/// One track in a per-file edit list (fingerprint write-back).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackEdit {
+    pub path: String,
+    #[serde(default)]
+    pub changes: TagChanges,
+    #[serde(default)]
+    pub cover: Option<CoverChange>,
 }
 
 /// A previewed tag edit. Apply needs this id and an explicit confirm.
@@ -228,6 +242,7 @@ pub fn plan(db: &Db, req: &PlanRequest) -> Result<TagEditPlan, String> {
             cover_after: CoverInfo::default(),
             mtime: row.mtime,
             size: row.size,
+            changes: req.changes.clone(),
         };
         if let Some(reason) = db.scan_problem_reason(&row.path)?
             && reason.to_ascii_lowercase().contains("drm")
@@ -309,6 +324,87 @@ fn has_any_change(c: &TagChanges) -> bool {
     ]
     .iter()
     .all(|u| *u)
+}
+
+/// Plan different tag changes per path. Used by fingerprint write-back.
+pub fn plan_edits(db: &Db, edits: &[TrackEdit]) -> Result<TagEditPlan, String> {
+    if edits.is_empty() {
+        return Err("no tracks to edit".into());
+    }
+    let mut tracks = Vec::new();
+    let mut warnings = Vec::new();
+    for edit in edits {
+        let row = db
+            .track_by_path(&edit.path)?
+            .ok_or_else(|| format!("not in the library: {}", edit.path))?;
+        let path = PathBuf::from(&row.path);
+        let mut item = TrackPlan {
+            track_id: row.id,
+            path: row.path.clone(),
+            action: "write".into(),
+            skip_reason: None,
+            before: TagSnapshot::default(),
+            after: TagSnapshot::default(),
+            cover_before: CoverInfo::default(),
+            cover_after: CoverInfo::default(),
+            mtime: row.mtime,
+            size: row.size,
+            changes: edit.changes.clone(),
+        };
+        if !has_any_change(&edit.changes) && edit.cover.is_none() {
+            skip(&mut item, &mut warnings, "no changes");
+            tracks.push(item);
+            continue;
+        }
+        if let Some(reason) = io::skip_reason(&path) {
+            skip(&mut item, &mut warnings, &reason);
+            tracks.push(item);
+            continue;
+        }
+        let cover_info = match edit.cover.as_ref() {
+            Some(c) if c.path.as_ref().is_some_and(|p| !p.is_empty()) => {
+                let (_b, _m, info) = io::load_cover_file(Path::new(c.path.as_ref().unwrap()))?;
+                Some(info)
+            }
+            _ => None,
+        };
+        match io::read_snapshot(&path) {
+            Ok((before, cover_before, _)) => {
+                let (after, cover_after) = io::preview_after(
+                    &before,
+                    &cover_before,
+                    &edit.changes,
+                    cover_info.as_ref(),
+                    edit.cover.as_ref().is_some_and(|c| c.remove),
+                );
+                item.before = before;
+                item.after = after;
+                item.cover_before = cover_before;
+                item.cover_after = cover_after;
+                if let Ok((mtime, size)) = crate::library::stamp(&path) {
+                    item.mtime = mtime;
+                    item.size = size;
+                }
+            }
+            Err(e) => skip(&mut item, &mut warnings, &e),
+        }
+        tracks.push(item);
+    }
+    let writable = tracks.iter().filter(|t| t.action == "write").count();
+    let skipped = tracks.len() - writable;
+    let plan = TagEditPlan {
+        id: new_id()?,
+        created_at: now_ms(),
+        tracks,
+        writable,
+        skipped,
+        warnings,
+        changes: TagChanges::default(),
+        cover: None,
+    };
+    let json = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
+    db.save_tag_plan(&plan.id, plan.created_at, &json)?;
+    Ok(plan)
 }
 
 fn resolve_tracks(db: &Db, req: &PlanRequest) -> Result<Vec<crate::db::TrackRow>, String> {
@@ -406,7 +502,12 @@ pub fn apply(db: &mut Db, plan_id: &str, confirm: bool) -> Result<ApplyResult, S
         )?;
 
         let cover_arg = cover.as_ref().map(|(b, m)| (b.as_slice(), m.clone()));
-        if let Err(e) = io::write_file(path, &plan.changes, cover_arg, remove_cover, None, None) {
+        let changes = if has_any_change(&track.changes) {
+            &track.changes
+        } else {
+            &plan.changes
+        };
+        if let Err(e) = io::write_file(path, changes, cover_arg, remove_cover, None, None) {
             skipped += 1;
             errors.push(e);
             continue;

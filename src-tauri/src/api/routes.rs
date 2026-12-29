@@ -161,6 +161,61 @@ fn route(app: &App, req: &Req) -> R {
         ("POST", ["ingest", "organize", "plans", id, "undo"]) => organize_undo(app, id),
         ("GET", ["ingest", "quarantine"]) => Ok(json!({ "items": app.quarantine_list()? })),
         ("POST", ["ingest", "quarantine", id, "restore"]) => quarantine_restore(app, id, b),
+        ("POST", ["ingest", "fingerprint", "run"]) => {
+            app.fingerprint_run(b).map_err(|e| err(400, e))
+        }
+        ("GET", ["ingest", "fingerprint", "status"]) => {
+            serde_json::to_value(app.fingerprint_status()).map_err(ser)
+        }
+        ("GET", ["ingest", "fingerprint", "results"]) => {
+            app.fingerprint_results().map_err(|e| err(400, e))
+        }
+        ("POST", ["ingest", "fingerprint", "lookup"]) => {
+            app.fingerprint_lookup(b).map_err(|e| err(400, e))
+        }
+        ("POST", ["ingest", "fingerprint", "cancel"]) => Ok(app.fingerprint_cancel()),
+        ("GET", ["ingest", "fingerprint", "review"]) => {
+            app.fingerprint_review_list().map_err(|e| err(400, e))
+        }
+        ("POST", ["ingest", "fingerprint", "review", "accept"]) => {
+            app.fingerprint_review_accept(b).map_err(|e| err(400, e))
+        }
+        ("POST", ["ingest", "fingerprint", "review", "reject"]) => {
+            app.fingerprint_review_reject(b).map_err(|e| err(400, e))
+        }
+        ("POST", ["ingest", "fingerprint", "plan"]) => {
+            app.fingerprint_plan(b).map_err(|e| err(400, e))
+        }
+        ("POST", ["ingest", "fingerprint", "apply"]) => {
+            app.fingerprint_apply(b).map_err(|e| err(400, e))
+        }
+        ("POST", ["ingest", "fingerprint", "undo"]) => {
+            app.fingerprint_undo(b).map_err(|e| err(400, e))
+        }
+        ("POST", ["ingest", "fingerprint", "art-upgrade", "plan"]) => {
+            app.fingerprint_art_plan(b).map_err(|e| err(400, e))
+        }
+        ("POST", ["ingest", "fingerprint", "art-upgrade", "apply"]) => {
+            app.fingerprint_art_apply(b).map_err(|e| err(400, e))
+        }
+        ("POST", ["ingest", "fingerprint", "quarantine", "plan"]) => {
+            app.fingerprint_quarantine_plan(b).map_err(|e| err(400, e))
+        }
+        ("GET", ["acoustid"]) | ("GET", ["acoustid", "status"]) => Ok(app.acoustid_status()),
+        ("POST", ["acoustid", "connect"]) => {
+            let client = b
+                .get("clientKey")
+                .or_else(|| b.get("client_key"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let user = b
+                .get("userKey")
+                .or_else(|| b.get("user_key"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            app.acoustid_connect(client, user).map_err(|e| err(400, e))
+        }
+        ("POST", ["acoustid", "disconnect"]) => app.acoustid_disconnect().map_err(|e| err(400, e)),
         ("POST", ["library", "itunes"]) => itunes_import(app, b),
         ("GET", ["devices"]) => devices(app),
         ("POST", ["devices", "select"]) => select_device(app, b),

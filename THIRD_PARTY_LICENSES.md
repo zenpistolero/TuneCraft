@@ -13,7 +13,7 @@ License checks:
 | License | Crates |
 |---|---|
 | `MIT OR Apache-2.0` | 284 |
-| `MIT` | 130 |
+| `MIT` | 132 |
 | `Apache-2.0 OR MIT` | 61 |
 | `Zlib OR Apache-2.0 OR MIT` | 23 |
 | `MIT/Apache-2.0` | 21 |
@@ -453,6 +453,7 @@ License checks:
 | rfd | 0.18.0 | `MIT` | https://github.com/PolyMeilex/rfd |
 | ring | 0.17.14 | `Apache-2.0 AND ISC` | https://github.com/briansmith/ring |
 | rsqlite-vfs | 0.2.0 | `MIT` | https://github.com/Spxg/sqlite-wasm-rs |
+| rubato | 0.16.2 | `MIT` | https://github.com/HEnquist/rubato |
 | rubato | 5.1.0 | `MIT OR Apache-2.0` | https://github.com/HEnquist/rubato |
 | rusqlite | 0.43.0 | `MIT` | https://github.com/rusqlite/rusqlite |
 | rustc-hash | 2.1.4 | `Apache-2.0 OR MIT` | https://github.com/rust-lang/rustc-hash |
@@ -465,6 +466,7 @@ License checks:
 | rustls-pki-types | 1.16.0 | `MIT OR Apache-2.0` | https://github.com/rustls/pki-types |
 | rustls-webpki | 0.103.17 | `ISC` | https://github.com/rustls/webpki |
 | rustversion | 1.0.23 | `MIT OR Apache-2.0` | https://github.com/dtolnay/rustversion |
+| rusty-chromaprint | 0.3.0 | `MIT` | https://github.com/darksv/rusty-chromaprint |
 | same-file | 1.0.6 | `Unlicense/MIT` | https://github.com/BurntSushi/same-file |
 | schemars | 0.8.22 | `MIT` | https://github.com/GREsau/schemars |
 | schemars | 0.9.0 | `MIT` | https://github.com/GREsau/schemars |

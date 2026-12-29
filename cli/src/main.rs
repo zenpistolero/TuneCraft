@@ -282,6 +282,85 @@ enum IngestCmd {
         #[command(subcommand)]
         cmd: QuarantineCmd,
     },
+    /// Acoustic fingerprint, AcoustID lookup, review queue and write-back
+    Fingerprint {
+        #[command(subcommand)]
+        cmd: FingerprintCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum FingerprintCmd {
+    /// Compute fingerprints locally (no network)
+    Run {
+        /// Also look up AcoustID / MusicBrainz (needs a key; sends fingerprints, not audio)
+        #[arg(long)]
+        lookup: bool,
+        /// Wait until the job finishes
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Progress of the fingerprint job
+    Status,
+    /// Fingerprints, matches, mismatches, acoustic duplicates, review queue, art offers
+    Results,
+    /// Opt-in AcoustID + MusicBrainz lookup
+    Lookup {
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Stop the running fingerprint job
+    Cancel,
+    /// Review queue
+    Review {
+        #[command(subcommand)]
+        cmd: FingerprintReviewCmd,
+    },
+    /// Preview a write-back from accepted review rows
+    Plan {
+        /// db or tags
+        #[arg(long, default_value = "db")]
+        target: String,
+    },
+    /// Apply a write-back plan
+    Apply {
+        plan_id: String,
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Undo an applied write-back
+    Undo { plan_id: String },
+    /// Cover Art Archive upgrade
+    Art {
+        #[command(subcommand)]
+        cmd: FingerprintArtCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum FingerprintReviewCmd {
+    /// List review rows
+    List,
+    /// Accept one id, or every pending row at or above --threshold
+    Accept {
+        id: Option<i64>,
+        #[arg(long)]
+        threshold: Option<f64>,
+    },
+    /// Reject one review row
+    Reject { id: i64 },
+}
+
+#[derive(Subcommand, Debug)]
+enum FingerprintArtCmd {
+    /// Preview embedding a Cover Art Archive front cover
+    Plan { path: String },
+    /// Apply a previewed art upgrade
+    Apply {
+        plan_id: String,
+        #[arg(long)]
+        confirm: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1277,6 +1356,7 @@ fn ingest_cmd(
         )?,
         IngestCmd::Organize { cmd } => return organize_cmd(cli, cmd, api, out),
         IngestCmd::Quarantine { cmd } => return quarantine_cmd(cli, cmd, api, out),
+        IngestCmd::Fingerprint { cmd } => return fingerprint_cmd(cli, cmd, api, out),
     };
     if cli.json {
         return writeln!(out, "{reply}").map_err(w);
@@ -1311,6 +1391,121 @@ fn ingest_cmd(
             writeln!(out, "{reply}").map_err(w)?;
         }
     }
+    Ok(())
+}
+
+fn fingerprint_cmd(
+    cli: &Cli,
+    cmd: &FingerprintCmd,
+    api: &dyn Api,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let w = |e: std::io::Error| e.to_string();
+    let wait_done = |api: &dyn Api| -> Result<Value, String> {
+        loop {
+            let st = ok(api, "GET", "/v1/ingest/fingerprint/status", None)?;
+            if st["running"] != true {
+                return Ok(st);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    };
+    let reply = match cmd {
+        FingerprintCmd::Run { lookup, wait } => {
+            let started = ok(
+                api,
+                "POST",
+                "/v1/ingest/fingerprint/run",
+                Some(json!({ "lookup": lookup })),
+            )?;
+            if *wait { wait_done(api)? } else { started }
+        }
+        FingerprintCmd::Status => ok(api, "GET", "/v1/ingest/fingerprint/status", None)?,
+        FingerprintCmd::Results => ok(api, "GET", "/v1/ingest/fingerprint/results", None)?,
+        FingerprintCmd::Lookup { wait } => {
+            let started = ok(
+                api,
+                "POST",
+                "/v1/ingest/fingerprint/lookup",
+                Some(json!({ "lookup": true })),
+            )?;
+            if *wait { wait_done(api)? } else { started }
+        }
+        FingerprintCmd::Cancel => ok(
+            api,
+            "POST",
+            "/v1/ingest/fingerprint/cancel",
+            Some(json!({})),
+        )?,
+        FingerprintCmd::Review { cmd } => match cmd {
+            FingerprintReviewCmd::List => ok(api, "GET", "/v1/ingest/fingerprint/review", None)?,
+            FingerprintReviewCmd::Accept { id, threshold } => {
+                let body = if let Some(th) = threshold {
+                    json!({ "threshold": th })
+                } else if let Some(id) = id {
+                    json!({ "id": id })
+                } else {
+                    return Err("give a review id or --threshold".into());
+                };
+                ok(
+                    api,
+                    "POST",
+                    "/v1/ingest/fingerprint/review/accept",
+                    Some(body),
+                )?
+            }
+            FingerprintReviewCmd::Reject { id } => ok(
+                api,
+                "POST",
+                "/v1/ingest/fingerprint/review/reject",
+                Some(json!({ "id": id })),
+            )?,
+        },
+        FingerprintCmd::Plan { target } => ok(
+            api,
+            "POST",
+            "/v1/ingest/fingerprint/plan",
+            Some(json!({ "target": target })),
+        )?,
+        FingerprintCmd::Apply { plan_id, confirm } => {
+            if !confirm {
+                return Err("apply needs --confirm".into());
+            }
+            ok(
+                api,
+                "POST",
+                "/v1/ingest/fingerprint/apply",
+                Some(json!({ "planId": plan_id, "confirm": true })),
+            )?
+        }
+        FingerprintCmd::Undo { plan_id } => ok(
+            api,
+            "POST",
+            "/v1/ingest/fingerprint/undo",
+            Some(json!({ "planId": plan_id })),
+        )?,
+        FingerprintCmd::Art { cmd } => match cmd {
+            FingerprintArtCmd::Plan { path } => ok(
+                api,
+                "POST",
+                "/v1/ingest/fingerprint/art-upgrade/plan",
+                Some(json!({ "path": path })),
+            )?,
+            FingerprintArtCmd::Apply { plan_id, confirm } => {
+                if !confirm {
+                    return Err("apply needs --confirm".into());
+                }
+                ok(
+                    api,
+                    "POST",
+                    "/v1/ingest/fingerprint/art-upgrade/apply",
+                    Some(json!({ "planId": plan_id, "confirm": true })),
+                )?
+            }
+        },
+    };
+    let _ = cli.json;
+    writeln!(out, "{reply}").map_err(w)?;
     Ok(())
 }
 
@@ -2002,6 +2197,25 @@ mod tests {
         assert_eq!(
             run_args(&["ingest", "quarantine", "list"]).0,
             vec!["GET /v1/ingest/quarantine "]
+        );
+        assert_eq!(
+            run_args(&["ingest", "fingerprint", "status"]).0,
+            vec!["GET /v1/ingest/fingerprint/status "]
+        );
+        assert_eq!(
+            run_args(&["ingest", "fingerprint", "results"]).0,
+            vec!["GET /v1/ingest/fingerprint/results "]
+        );
+        assert_eq!(
+            run_args(&["ingest", "fingerprint", "run"]).0,
+            vec![r#"POST /v1/ingest/fingerprint/run {"lookup":false}"#]
+        );
+        assert_eq!(
+            run_args(&["ingest", "fingerprint", "review", "list"]).0,
+            vec!["GET /v1/ingest/fingerprint/review "]
+        );
+        assert!(
+            Cli::try_parse_from(["tunecraft", "ingest", "fingerprint", "apply", "abc"]).is_ok()
         );
     }
 

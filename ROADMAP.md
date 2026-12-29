@@ -32,6 +32,9 @@ Keep ratings, favorites, counts, custom fields and playlist membership when file
 ## Ingest engine part 1 (built)
 Read-only catalog and forensic audit, with a Basic / Advanced Ingest panel. Zero-touch is the default: music files are opened for reading only. Whole-drive scans skip OS/system folders. Optional deep-decode integrity (symphonia), audio-content hashes, bit-for-bit SHA-256 (`file_hash`, schema 11), duplicate groups, and CSV/JSON export. The same pass is available from the HTTP API (`/v1/ingest/*`), `tunecraft ingest`, and MCP (`ingest_*`). Tag write-back and fingerprint ingest passes are listed as coming soon and refused if requested.
 
+## Ingest engine part 3 (built)
+Acoustic fingerprinting with a pure-Rust Chromaprint-compatible crate (`rusty-chromaprint`, MIT). Local fingerprints and duration are stored in schema 14 and skipped when size, mtime and hash are unchanged. Opt-in AcoustID and MusicBrainz lookups (user's own key, rate limits, SQLite cache) fill a review queue, flag mis-tagged files, group acoustic duplicates, and offer Cover Art Archive upgrades for art below 500 px. Tag and art writes still go through preview, confirm and undo. Same flow on `/v1/ingest/fingerprint/*`, `tunecraft ingest fingerprint`, and MCP `ingest_fingerprint_*`.
+
 ## Ingest engine part 2 (built)
 Safe file organizer, renamer, copy-to-managed-folder and quarantine. Modes: leave in place (default), rename in place, move into a template, copy to a managed folder. Templates use `{album_artist}`, `{artist}`, `{album}`, `{year}`, `{disc}`, `{track}`, `{title}`, `{ext}`, `{genre}` with sanitization for Windows reserved names and illegal characters. Sidecars can travel with tracks. Collisions never overwrite. Quarantine keeps a JSON note and never permanently deletes. Every write is plan → preview → confirm → undo (schema 12). Same flow on the HTTP API (`/v1/ingest/organize/*`), `tunecraft ingest organize`, and MCP (`ingest_*_organize`).
 
