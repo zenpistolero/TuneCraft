@@ -8,7 +8,7 @@ import { applyTheme, normalizeTheme, type Theme } from "./theme";
 
 /** The Settings window. It will grow more tabs (see ROADMAP.md). */
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const [tab, setTab] = useState<"formats" | "library" | "playback" | "appearance" | "suno" | "acoustid">("formats");
+  const [tab, setTab] = useState<"formats" | "library" | "playback" | "appearance" | "suno" | "acoustid" | "media">("formats");
   const { status, progress, error, setError, refresh, install } = useFfmpeg();
   const act = (cmd: string, args?: Record<string, unknown>) =>
     invoke(cmd, args).then(() => setError(null)).catch((e) => setError(String(e))).finally(refresh);
@@ -44,6 +44,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <button className={"tab" + (tab === "acoustid" ? " active" : "")} onClick={() => setTab("acoustid")}>
             AcoustID
           </button>
+          <button className={"tab" + (tab === "media" ? " active" : "")} onClick={() => setTab("media")}>
+            Media Server
+          </button>
         </div>
         {tab === "library" ? (
           <LibraryTab />
@@ -55,6 +58,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <SunoTab />
         ) : tab === "acoustid" ? (
           <AcoustidTab />
+        ) : tab === "media" ? (
+          <MediaServerTab />
         ) : (
         <section>
           <h3>Extra formats (FFmpeg)</h3>
@@ -556,6 +561,257 @@ function AcoustidTab() {
           Remove key
         </button>
       </div>
+      {error && <p className="error">{error}</p>}
+    </section>
+  );
+}
+
+type MediaStatus = {
+  enabled?: boolean;
+  running?: boolean;
+  url?: string;
+  qrSvg?: string | null;
+  error?: string | null;
+  lanOnly?: boolean;
+  allowOutsideWarning?: string;
+  users?: { username: string; hasApiKey: boolean }[];
+  clients?: { ip: string; path: string }[];
+  adapters?: { id: string; name: string; running: boolean; discovery: string; error?: string | null }[];
+  interfaces?: { name: string; ip: string }[];
+  config?: {
+    enabled: boolean;
+    dlna: boolean;
+    subsonic: boolean;
+    friendlyName: string;
+    port: number;
+    interface: string;
+    includeHidden: boolean;
+    includeSuno: boolean;
+    allowOutside: boolean;
+  };
+};
+
+function MediaServerTab() {
+  const [st, setSt] = useState<MediaStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [user, setUser] = useState("phone");
+  const [pass, setPass] = useState("");
+  const refresh = () =>
+    invoke<MediaStatus>("media_server_info")
+      .then((v) => {
+        setSt(v);
+        setError(null);
+      })
+      .catch((e) => setError(String(e)));
+  useEffect(() => {
+    refresh();
+    const id = window.setInterval(refresh, 4000);
+    return () => window.clearInterval(id);
+  }, []);
+  const cfg = st?.config;
+  const save = (patch: Record<string, unknown>) =>
+    invoke<MediaStatus>("media_server_set", { config: patch })
+      .then((v) => {
+        setSt(v);
+        setError(null);
+      })
+      .catch((e) => setError(String(e)));
+  if (!st || !cfg) return <section>{error ? <p className="error">{error}</p> : <p>Loading…</p>}</section>;
+  return (
+    <section>
+      <h3>Media Server</h3>
+      <p className="muted">
+        Serves this library on your home Wi-Fi so TVs, receivers and phone apps can play it. Off by default. Read-only.
+        Never shares your Suno login. The local /v1 control API stays on this computer.
+      </p>
+      <label className="opt-row">
+        <input type="checkbox" checked={cfg.enabled} onChange={(e) => save({ enabled: e.target.checked })} />
+        Enable media server
+        <HelpTip
+          label="Media server"
+          does="Starts the LAN media server so other devices can browse and play the library."
+          doesNot="Does not open the /v1 control API to the network and does not write music files."
+          touchesDisk={false}
+          usesNetwork={true}
+          networkNote="Visible to devices on your Wi-Fi. Read-only. Never shares your Suno login."
+        />
+      </label>
+      <label className="opt-row">
+        <input type="checkbox" checked={cfg.dlna} onChange={(e) => save({ dlna: e.target.checked })} />
+        DLNA / UPnP AV
+        <HelpTip
+          label="DLNA"
+          does="Announces TuneCraft as a UPnP MediaServer so TVs, VLC, Kodi and BubbleUPnP can browse Artists, Albums, Playlists and Suno."
+          doesNot="Does not transcode and does not accept library edits from the TV."
+          touchesDisk={false}
+          usesNetwork={true}
+          networkNote="SSDP discovery on your Wi-Fi. Read-only."
+        />
+      </label>
+      <label className="opt-row">
+        <input type="checkbox" checked={cfg.subsonic} onChange={(e) => save({ subsonic: e.target.checked })} />
+        OpenSubsonic
+        <HelpTip
+          label="OpenSubsonic"
+          does="Serves the Subsonic REST API at /rest for Symfonium, DSub, play:Sub, Feishin and Supersonic."
+          doesNot="Does not expose passwords in status replies. Star, rating and scrobble update TuneCraft user data only."
+          touchesDisk={false}
+          usesNetwork={true}
+          networkNote="Phone apps on your Wi-Fi. Needs a username and password."
+        />
+      </label>
+      <label className="opt-row">
+        Server name
+        <input value={cfg.friendlyName} onChange={(e) => save({ friendlyName: e.target.value })} />
+        <HelpTip
+          label="Server name"
+          does="The name TVs and apps show for this library."
+          doesNot="Does not change the computer hostname."
+          touchesDisk={false}
+          usesNetwork={true}
+          networkNote="Visible to devices on your Wi-Fi."
+        />
+      </label>
+      <label className="opt-row">
+        Port
+        <input type="number" min={0} value={cfg.port} onChange={(e) => save({ port: Number(e.target.value) || 0 })} />
+        <HelpTip
+          label="Port"
+          does="HTTP port for DLNA descriptions, streams and OpenSubsonic. 0 means 8200."
+          doesNot="Does not change the Agent control port (7766)."
+          touchesDisk={false}
+          usesNetwork={true}
+          networkNote="Opens this port on the chosen LAN interface."
+        />
+      </label>
+      <label className="opt-row">
+        Interface
+        <select value={cfg.interface} onChange={(e) => save({ interface: e.target.value })}>
+          <option value="">Every private LAN address</option>
+          {(st.interfaces ?? []).map((i) => (
+            <option key={i.ip} value={i.ip}>
+              {i.name} ({i.ip})
+            </option>
+          ))}
+        </select>
+        <HelpTip
+          label="Interface"
+          does="Limits the server to one address, or binds every private LAN address."
+          doesNot="Does not bind a public internet address unless Allow outside is on."
+          touchesDisk={false}
+          usesNetwork={true}
+          networkNote="LAN only by default."
+        />
+      </label>
+      <label className="opt-row">
+        <input type="checkbox" checked={cfg.includeHidden} onChange={(e) => save({ includeHidden: e.target.checked })} />
+        Include hidden tracks
+        <HelpTip
+          label="Hidden tracks"
+          does="Shows tracks marked Hidden to media-server clients."
+          doesNot="Does not unhide them in the TuneCraft window."
+          touchesDisk={false}
+          usesNetwork={true}
+          networkNote="Hidden tracks stay off the network unless this is on."
+        />
+      </label>
+      <label className="opt-row">
+        <input type="checkbox" checked={cfg.includeSuno} onChange={(e) => save({ includeSuno: e.target.checked })} />
+        Include Suno tracks
+        <HelpTip
+          label="Suno tracks"
+          does="Lets TVs and apps play your Suno cloud tracks. A downloaded local copy is used when it exists."
+          doesNot="Never sends your Suno login or Suno URLs to the client."
+          touchesDisk={false}
+          usesNetwork={true}
+          networkNote="The server fetches from Suno with your stored login; clients only see TuneCraft URLs."
+        />
+      </label>
+      <label className="opt-row">
+        <input
+          type="checkbox"
+          checked={cfg.allowOutside}
+          onChange={(e) => {
+            if (e.target.checked && !window.confirm(st.allowOutsideWarning || "Allow addresses outside your network?")) return;
+            save({ allowOutside: e.target.checked });
+          }}
+        />
+        Allow outside my network
+        <HelpTip
+          label="Outside network"
+          does="Accepts clients whose address is not a private LAN address."
+          doesNot="Does not add encryption or a public hostname. Leave this off on home Wi-Fi."
+          touchesDisk={false}
+          usesNetwork={true}
+          networkNote="Warning: the library can be reached from outside your LAN. Off by default."
+        />
+      </label>
+      {cfg.allowOutside && <p className="error">{st.allowOutsideWarning}</p>}
+      <h3>Subsonic users</h3>
+      <p className="muted">
+        At least one user is required. Passwords are stored like Suno credentials (local file, owner-only) and never logged.
+      </p>
+      <ul>
+        {(st.users ?? []).map((u) => (
+          <li key={u.username}>
+            {u.username}{" "}
+            <button
+              type="button"
+              onClick={() =>
+                invoke("media_server_user_remove", { username: u.username })
+                  .then(refresh)
+                  .catch((e) => setError(String(e)))
+              }
+            >
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
+      <label className="opt-row">
+        Username
+        <input value={user} onChange={(e) => setUser(e.target.value)} />
+        Password
+        <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} />
+        <button
+          type="button"
+          onClick={() =>
+            invoke("media_server_user_set", { username: user, password: pass })
+              .then(() => {
+                setPass("");
+                return refresh();
+              })
+              .catch((e) => setError(String(e)))
+          }
+        >
+          Save user
+        </button>
+        <HelpTip
+          label="Subsonic user"
+          does="Adds or updates an OpenSubsonic login used by phone apps."
+          doesNot="Does not create a computer account and never shows the password again."
+          touchesDisk={true}
+          usesNetwork={false}
+          networkNote="The password stays on this computer."
+        />
+      </label>
+      <h3>Status</h3>
+      <p>
+        <strong>{st.running ? "Running" : "Stopped"}</strong>
+        {st.url && <> — {st.url}</>}
+      </p>
+      {st.error && <p className="error">{st.error}</p>}
+      {(st.adapters ?? []).map((a) => (
+        <p key={a.id} className="muted">
+          {a.name}: {a.running ? "on" : "off"} ({a.discovery}){a.error ? ` — ${a.error}` : ""}
+        </p>
+      ))}
+      <p className="muted">
+        Recent clients: {(st.clients ?? []).length === 0 ? "none" : (st.clients ?? []).map((c) => c.ip).join(", ")}
+      </p>
+      {st.qrSvg && (
+        <div className="media-qr" aria-label="QR code for the media server URL" dangerouslySetInnerHTML={{ __html: st.qrSvg }} />
+      )}
       {error && <p className="error">{error}</p>}
     </section>
   );

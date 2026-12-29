@@ -359,6 +359,8 @@ button.primary { background: var(--tc-accent); color: white; border-color: var(-
 .badge.warn { color: var(--tc-warn); }
 .ingest-adv fieldset { border: 1px solid var(--tc-border); border-radius: 6px; margin: 0.5rem 0; padding: 0.4rem 0.6rem 0.6rem; }
 .opt-row { display: flex; align-items: center; gap: 0.4rem; margin: 0.25rem 0; }
+.media-qr { width: 160px; height: 160px; margin-top: 0.5rem; }
+.media-qr svg { width: 160px; height: 160px; }
 .opt-row.soon { opacity: 0.7; }
 .ingest-target { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.5rem 0; }
 .helptip { position: relative; display: inline-flex; }

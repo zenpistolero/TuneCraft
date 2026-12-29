@@ -23,6 +23,7 @@ Status: pre-alpha. The audio module works; modules marked *stub* contain only do
 │            playlists, sources                        (working)             │
 │  tags/     read/write tags and cover art, plan+undo  (working)             │
 │  fingerprint/ Chromaprint, AcoustID, review          (working, lookup opt-in) │
+│  media_server/ DLNA/UPnP AV and OpenSubsonic         (working, off by default) │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 

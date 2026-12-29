@@ -7,12 +7,14 @@ export function HelpTip({
   doesNot,
   touchesDisk,
   usesNetwork,
+  networkNote,
 }: {
   label: string;
   does: string;
   doesNot: string;
   touchesDisk: boolean;
   usesNetwork: boolean;
+  networkNote?: string;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
@@ -31,7 +33,7 @@ export function HelpTip({
     window.addEventListener("mousedown", close);
     return () => window.removeEventListener("mousedown", close);
   }, [open]);
-  const tip = `${does} ${doesNot} Touches disk: ${touchesDisk ? "Yes" : "No"}. Network: ${usesNetwork ? "Yes" : "No"}.`;
+  const tip = `${does} ${doesNot} Touches disk: ${touchesDisk ? "Yes" : "No"}. Network: ${usesNetwork ? "Yes" : "No"}.${networkNote ? " " + networkNote : ""}`;
   return (
     <span className="helptip" ref={box}>
       <button
@@ -60,6 +62,7 @@ export function HelpTip({
           <span className="muted">
             Touches disk: {touchesDisk ? "Yes" : "No"} · Network: {usesNetwork ? "Yes" : "No"}
           </span>
+          {networkNote && <span className="muted">{networkNote}</span>}
         </span>
       )}
     </span>

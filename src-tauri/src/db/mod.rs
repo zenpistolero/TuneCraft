@@ -20,6 +20,7 @@ mod albums;
 mod browser;
 mod fingerprint;
 mod forensic;
+mod media;
 mod onlineart;
 mod organize;
 mod playlists;
@@ -36,6 +37,7 @@ pub use fingerprint::{
     ReviewRow,
 };
 pub use forensic::{DupFile, DupGroup, DuplicateReport, duplicates_csv, problems_csv};
+pub use media::{MediaAlbum, MediaFilter};
 pub use onlineart::{JobAlbum, OnlineArt};
 pub use organize::{OrganizeOpRow, OrganizePlanRow, OrganizeTrack, QuarantineRow};
 pub use playlists::{
@@ -852,6 +854,12 @@ impl Db {
 
     /// Counts one play: play count up by one and last played set to now.
     pub fn record_play(&self, path: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO user_data (path, date_added) VALUES (?1, ?2)",
+                params![path, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
         self.conn
             .execute(
                 "UPDATE user_data SET play_count = play_count + 1, last_played = ?2 WHERE path = ?1",

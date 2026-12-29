@@ -20,6 +20,7 @@
 //! - [ingest]: catalog, forensic audit, and safe organize / rename / quarantine
 //! - [fingerprint]: acoustic fingerprints, AcoustID / MusicBrainz lookup, review and write-back
 //! - [suno]: Suno cloud library, streaming, lyrics and optional download
+//! - [media_server]: LAN media server (DLNA/UPnP AV and OpenSubsonic), off by default
 
 mod api;
 pub mod art;
@@ -35,6 +36,7 @@ pub mod ingest;
 pub mod library;
 pub(crate) mod magic;
 pub mod media;
+pub mod media_server;
 pub mod session;
 pub mod settings;
 pub mod stats;
@@ -101,6 +103,10 @@ pub(crate) struct App {
     pub(crate) suno: Arc<suno::SunoState>,
     /// Acoustic fingerprint and lookup job.
     pub(crate) fingerprint: Arc<fingerprint::FingerprintState>,
+    /// LAN media server (DLNA and OpenSubsonic), while it is switched on.
+    pub(crate) media_server: Mutex<Option<media_server::Manager>>,
+    /// Why the media server could not start.
+    pub(crate) media_server_error: Mutex<Option<String>>,
 }
 
 /// Lets the API server reach the app state from its own threads.
@@ -146,6 +152,8 @@ impl App {
             ingest: Arc::new(ingest::IngestState::new()),
             suno: Arc::new(suno::SunoState::new()),
             fingerprint: Arc::new(fingerprint::FingerprintState::new()),
+            media_server: Mutex::new(None),
+            media_server_error: Mutex::new(None),
         }
     }
 
@@ -1017,6 +1025,141 @@ fn api_set(
     }
     api_apply(&handle);
     Ok(api_info_of(&app))
+}
+
+/// Starts, restarts or stops the LAN media server to match the saved settings.
+fn media_server_apply(app: &App) {
+    if let Ok(mut slot) = app.media_server.lock()
+        && let Some(mgr) = slot.take()
+    {
+        mgr.stop();
+    }
+    if let Ok(mut e) = app.media_server_error.lock() {
+        *e = None;
+    }
+    let cfg = app
+        .settings
+        .lock()
+        .ok()
+        .map(|s| media_server::MediaConfig::from_settings(&s))
+        .unwrap_or_default();
+    if !cfg.enabled {
+        return;
+    }
+    match media_server::Manager::start(app.data_dir.clone(), cfg, app.suno.clone()) {
+        Ok(mgr) => {
+            if let Ok(mut slot) = app.media_server.lock() {
+                *slot = Some(mgr);
+            }
+        }
+        Err(e) => {
+            eprintln!("media server did not start: {e}");
+            if let Ok(mut slot) = app.media_server_error.lock() {
+                *slot = Some(e);
+            }
+        }
+    }
+}
+
+pub(crate) fn media_server_status(app: &App) -> serde_json::Value {
+    let cfg = app
+        .settings
+        .lock()
+        .ok()
+        .map(|s| media_server::MediaConfig::from_settings(&s))
+        .unwrap_or_default();
+    let mut body = if let Ok(slot) = app.media_server.lock()
+        && let Some(mgr) = slot.as_ref()
+    {
+        mgr.status_json()
+    } else {
+        media_server::idle_status(&app.data_dir, &cfg)
+    };
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("enabled".into(), json!(cfg.enabled));
+        obj.insert("config".into(), media_server::config_json(&cfg));
+        obj.insert(
+            "users".into(),
+            json!(media_server::users::public_list(&app.data_dir)),
+        );
+        obj.insert(
+            "error".into(),
+            json!(app.media_server_error.lock().ok().and_then(|e| e.clone())),
+        );
+        obj.insert(
+            "allowOutsideWarning".into(),
+            json!("Allowing addresses outside your network exposes the library beyond your Wi-Fi. Leave this off unless you understand the risk."),
+        );
+    }
+    body
+}
+
+pub(crate) fn media_server_set_config(
+    app: &App,
+    patch: &Value,
+) -> Result<serde_json::Value, String> {
+    {
+        let mut s = app.settings.lock().map_err(|_| "settings lock poisoned")?;
+        if let Some(v) = patch.get("enabled").and_then(Value::as_bool) {
+            s.media_server_enabled = v;
+        }
+        if let Some(v) = patch.get("dlna").and_then(Value::as_bool) {
+            s.media_server_dlna = v;
+        }
+        if let Some(v) = patch.get("subsonic").and_then(Value::as_bool) {
+            s.media_server_subsonic = v;
+        }
+        if let Some(v) = patch.get("friendlyName").and_then(Value::as_str) {
+            s.media_server_name = v.to_string();
+        }
+        if let Some(v) = patch.get("port").and_then(Value::as_u64) {
+            s.media_server_port = v as u16;
+        }
+        if let Some(v) = patch.get("interface").and_then(Value::as_str) {
+            s.media_server_interface = v.to_string();
+        }
+        if let Some(v) = patch.get("includeHidden").and_then(Value::as_bool) {
+            s.media_server_include_hidden = v;
+        }
+        if let Some(v) = patch.get("includeSuno").and_then(Value::as_bool) {
+            s.media_server_include_suno = v;
+        }
+        if let Some(v) = patch.get("allowOutside").and_then(Value::as_bool) {
+            s.media_server_allow_outside = v;
+        }
+        s.save(&app.data_dir)?;
+    }
+    media_server_apply(app);
+    Ok(media_server_status(app))
+}
+
+#[tauri::command]
+fn media_server_info(app: State<App>) -> serde_json::Value {
+    media_server_status(&app)
+}
+
+#[tauri::command]
+fn media_server_set(app: State<App>, config: Value) -> Result<serde_json::Value, String> {
+    media_server_set_config(&app, &config)
+}
+
+#[tauri::command]
+fn media_server_user_set(
+    app: State<App>,
+    username: String,
+    password: String,
+) -> Result<serde_json::Value, String> {
+    media_server::users::upsert(&app.data_dir, &username, &password)?;
+    Ok(media_server_status(&app))
+}
+
+#[tauri::command]
+fn media_server_user_remove(
+    app: State<App>,
+    username: String,
+) -> Result<serde_json::Value, String> {
+    media_server::users::remove(&app.data_dir, &username)?;
+    Ok(media_server_status(&app))
 }
 
 /// Makes a new API token; the old one stops working at once.
@@ -2316,6 +2459,7 @@ pub fn run() {
             }
             let handle = app.handle().clone();
             api_apply(&handle);
+            media_server_apply(&handle.state::<App>());
             restart_watcher(&handle);
             start_hash_pass(&handle);
             // Monitor: counts plays and skips, and notices when the output device disappears.
@@ -2462,6 +2606,10 @@ pub fn run() {
             api_info,
             api_set,
             api_reset_token,
+            media_server_info,
+            media_server_set,
+            media_server_user_set,
+            media_server_user_remove,
             suno_status,
             suno_connect,
             suno_disconnect,

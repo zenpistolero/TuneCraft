@@ -251,6 +251,46 @@ fn route(app: &App, req: &Req) -> R {
         ("POST", ["suno", "download", "undo"]) => suno_download_undo(app, b),
         ("POST", ["suno", "hide"]) => suno_hide(app, b, true),
         ("POST", ["suno", "unhide"]) => suno_hide(app, b, false),
+        ("GET", ["media-server"]) | ("GET", ["media-server", "status"]) => {
+            Ok(crate::media_server_status(app))
+        }
+        ("POST", ["media-server", "start"]) => {
+            crate::media_server_set_config(app, &json!({ "enabled": true }))
+                .map_err(|e| err(400, e))
+        }
+        ("POST", ["media-server", "stop"]) => {
+            crate::media_server_set_config(app, &json!({ "enabled": false }))
+                .map_err(|e| err(400, e))
+        }
+        ("GET", ["media-server", "config"]) => {
+            let cfg = app
+                .settings
+                .lock()
+                .ok()
+                .map(|s| crate::media_server::MediaConfig::from_settings(&s))
+                .unwrap_or_default();
+            Ok(crate::media_server::config_json(&cfg))
+        }
+        ("POST", ["media-server", "config"]) => {
+            crate::media_server_set_config(app, b).map_err(|e| err(400, e))
+        }
+        ("GET", ["media-server", "users"]) => Ok(json!({
+            "users": crate::media_server::users::public_list(&app.data_dir)
+        })),
+        ("POST", ["media-server", "users"]) => {
+            let username = b.get("username").and_then(Value::as_str).unwrap_or("");
+            let password = b.get("password").and_then(Value::as_str).unwrap_or("");
+            crate::media_server::users::upsert(&app.data_dir, username, password)?;
+            Ok(json!({
+                "users": crate::media_server::users::public_list(&app.data_dir)
+            }))
+        }
+        ("DELETE", ["media-server", "users", name]) => {
+            crate::media_server::users::remove(&app.data_dir, name)?;
+            Ok(json!({
+                "users": crate::media_server::users::public_list(&app.data_dir)
+            }))
+        }
         ("POST", ["suno", "generate"])
         | ("POST", ["suno", "cover"])
         | ("POST", ["suno", "extend"])
