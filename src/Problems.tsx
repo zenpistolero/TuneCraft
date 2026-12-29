@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { ScanProblem } from "./types";
+import { HelpTip } from "./HelpTip";
 
 function lines(rows: ScanProblem[]): string {
   return rows
@@ -45,6 +46,7 @@ export function Problems({ onClose }: { onClose: () => void }) {
       <div className="modal problem-list" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>Problem files</h3>
+          <HelpTip id="problems" />
           <button type="button" onClick={onClose}>
             Close
           </button>

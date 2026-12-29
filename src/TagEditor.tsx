@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { TagApplyResult, TagBatchRow, TagEditPlan, Track } from "./types";
+import { HelpTip, helpTitle } from "./HelpTip";
 
 const FIELDS: { key: string; label: string; kind: "text" | "num" }[] = [
   { key: "title", label: "Title", kind: "text" },
@@ -148,6 +149,7 @@ export function TagEditor({
       <div className="modal tageditor" role="dialog" aria-label="Edit tags" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h2>Edit tags</h2>
+          <HelpTip id="editTags" />
           <button onClick={onClose}>Close</button>
         </div>
         <p className="muted">
@@ -202,7 +204,7 @@ export function TagEditor({
             </div>
             <p className="muted">Cover art must be a JPEG or PNG no larger than 8 MB.</p>
             <div className="ff-buttons">
-              <button className="primary" disabled={busy} onClick={preview}>
+              <button className="primary" disabled={busy} onClick={preview} title={helpTitle("editTags")}>
                 Preview
               </button>
               <button type="button" onClick={loadHistory}>

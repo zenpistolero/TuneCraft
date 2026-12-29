@@ -145,18 +145,16 @@ Chris's library has about 17,900 WMA files (84 GB, 528 of them WMA Lossless) tha
 - **WMA tags (ASF) need a reader too.** lofty 0.26 has no ASF support (its modules cover AAC, APE, DSF, FLAC, ID3, IFF/WAV/AIFF, MP4, MPEG, Musepack, Ogg and WavPack), so WMA files currently get no tags from the scanner. Options to evaluate: a small MIT-compatible ASF tag reader written for this project (the container is documented in Microsoft's public ASF specification), a licence-checked Rust crate, or reading tags through the FFmpeg sidecar's ffprobe once it is enabled.
 - **Rejected:** writing a WMA decoder from scratch. The codec has no complete public specification, and the known open implementations are LGPL derivatives, which is a licensing risk for an MIT project.
 
-## User manual, in-app help, and hover text (planned)
-No user manual, in-app help file, or systematic tooltip pass exists yet (only developer docs under `docs/`).
-- **User manual (`docs/MANUAL.md`):** plain-language guide covering first-time setup, library scanning, playback and queues, ratings and custom fields, smart playlists, online cover art, the optional FFmpeg sidecar, safety levels, and agent control.
-- **In-app help file:** offline, searchable help viewer inside TuneCraft (`F1` or `?` button), including a keyboard shortcut cheat sheet and quick-start guide.
-- **Hover text and tooltips:** concise, consistent tooltips on every toolbar control, icon, column header, and setting (including keyboard shortcuts where applicable), stored in one shared strings module so every skin inherits them.
-- **Drafting workflow:** generating and revising the manual, help topics, and tooltip copy is a good fit for OpenRouter free models (fed the real UI labels and docs, then reviewed), keeping paid coding tokens focused on Rust and UI logic.
+## User manual, in-app help, and hover text (built)
+- **User manual (`docs/MANUAL.md`):** install, scan, playback, tags, themes, ingest, audit, organizer, AcoustID/MusicBrainz, Suno Connect, media server, agent control, troubleshooting, privacy.
+- **In-app help:** offline searchable viewer (`F1` or `?`), rendering the bundled manual.
+- **Hover text and circled-i popovers:** shared strings in `src/helpText.ts`; Ingest and Media Server already used this style, and the rest of the window now matches.
 
 ## ArtCraft project alignment
 Conventions common to ArtCraft projects (checked against `storytold/artcraft`) to adopt before handoff:
 - **Licensing and third-party attribution (done):** `NOTICE`, `THIRD_PARTY_LICENSES.md`, `licenses/`, `deny.toml`, and CI (`cargo deny check licenses` plus `scripts/check_npm_licenses.py`) so MIT-or-equivalent compliance is verified on every PR. Dual-licensed crates are used under their MIT/Apache-2.0 branch. Optional MIT / Apache-2.0 dual licensing of TuneCraft itself is still open if ArtCraft prefers it.
 - **Packaging and release pipeline (started):** `.github/workflows/release.yml` builds unsigned, signing-ready installers on `v*` tags and `workflow_dispatch` (Windows NSIS/MSI, macOS DMG/app, Linux AppImage/deb) and attaches the `tunecraft` CLI. Signed builds and auto-update are still Phase 4.
-- **Unified Cargo workspace (done):** root `Cargo.toml` workspace for `src-tauri` and `cli`, one `Cargo.lock`, and root commands `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`. Still open: shared `rustfmt.toml`, `.github/dependabot.yml`, and a `CLAUDE.md` pointer to `AGENTS.md`.
+- **Unified Cargo workspace (done):** root `Cargo.toml` workspace for `src-tauri` and `cli`, one `Cargo.lock`, and root commands `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`. `CLAUDE.md` points at `AGENTS.md`. Still open: shared `rustfmt.toml` and `.github/dependabot.yml`.
 - **Performance and regression baselines (`docs/performance.md`, `test_data/`):** track scan, search, and virtualized-list benchmarks (including the 150k-track target) alongside deterministic fixture data for regression tests.
 
 ## Later
@@ -168,6 +166,18 @@ Future or community-contributed work. The maintainer is not planning to build th
 
 ### Suno Connect Part 2: credit-spending actions
 Remix (cover in a new style or voice), Extend from a chosen point, Regenerate (same lyrics and prompt, fresh takes), Get Stems, and Mashup. Each shows its credit cost and asks for confirmation first, and new takes land in the library for audition.
+
+### Add a Suno song by link
+Paste a `suno.com` song URL and import it as a cloud track, the same way owned generations already appear.
+
+First step: test whether a signed-in API key can retrieve and stream someone else's public song by ID. The official API at `api.suno.com` needs a bearer key; unauthenticated audio requests return 401, and the CDN needs signed URLs. If a signed-in key cannot fetch another person's public song, stop and report that. Do not scrape the website as a fallback in this item.
+
+### Follow a Suno artist
+Give a handle, import that artist's published songs, and check for new ones on demand when their page is opened or on a user-set schedule.
+
+The official API has no public artist/profile endpoint. Frame this as an optional, contributor-built **AI assistant** feature: the user supplies their own model API key, and an agent drives TuneCraft through its MCP/HTTP tools to find an artist's public songs and keep them refreshed. Scraping `suno.com` may conflict with Suno's terms, so the feature stays opt-in and is the user's choice.
+
+Design it as a source adapter, the same way other library sources plug in. Tie it to the existing bring-your-own-key AI-help aspiration above: local or user-chosen model, preview before any library change, metadata only unless the user opts in.
 
 ## Non-goals (for now)
 iPhone sync, streaming-service playback and DRM (Digital Rights Management), video, a store.

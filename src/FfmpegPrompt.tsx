@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ProgressLine, mb, useFfmpeg } from "./ffmpeg";
+import { HelpTip, helpTitle } from "./HelpTip";
 
 /**
  * Shown when the user plays a file that needs FFmpeg while it is off. "Download and enable"
@@ -28,6 +29,7 @@ export function FfmpegPrompt({
     <div className="modal-backdrop">
       <div className="modal" role="dialog" aria-label="FFmpeg needed">
         <h2>This file needs FFmpeg</h2>
+        <HelpTip id="ffmpeg" />
         <p>
           {fileName ? <strong>{fileName}</strong> : "This file"} is in a format TuneCraft cannot play by itself (Windows Media Audio
           and similar). The free FFmpeg program can play it.
@@ -43,6 +45,7 @@ export function FfmpegPrompt({
           <button
             className="primary"
             disabled={busy || !status?.download}
+            title={helpTitle("ffmpeg")}
             onClick={() => {
               started.current = true;
               install();

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { clock } from "./TrackTable";
 import type { PlayerStatus, QueueItem } from "./types";
+import { HelpTip, helpTitle } from "./HelpTip";
 
 interface Props {
   status: PlayerStatus | null;
@@ -45,9 +46,10 @@ export function QueuePanel({ status, tick, onError, onClose }: Props) {
       <div className="queue-head">
         <strong>Up Next</strong>
         <span className="muted">{items.length} track{items.length === 1 ? "" : "s"}</span>
-        <button type="button" onClick={() => run("queue_clear")} disabled={items.length === 0}>
+        <button type="button" onClick={() => run("queue_clear")} disabled={items.length === 0} title={helpTitle("queueClear")}>
           Clear
         </button>
+        <HelpTip id="queueClear" />
         <button type="button" onClick={onClose} aria-label="Close queue">
           Close
         </button>

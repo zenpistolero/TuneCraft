@@ -1,6 +1,6 @@
 # AGENTS.md — TuneCraft
 
-Guidance for AI coding agents working in this repository. The nearest AGENTS.md wins. Human-readable overview: [README.md](README.md); architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Guidance for AI coding agents working in this repository. The nearest AGENTS.md wins. Human-readable overview: [README.md](README.md); architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); layout, migrations, and extension points: [CLAUDE.md](CLAUDE.md).
 
 ## Project
 

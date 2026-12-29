@@ -113,8 +113,8 @@ export function SunoPanel({
         </p>
       )}
       <p>
-        <button type="button" onClick={() => clip?.lyrics && copy(clip.lyrics)}>Copy lyrics</button>
-        <button type="button" onClick={download}>Download…</button>
+        <button type="button" onClick={() => clip?.lyrics && copy(clip.lyrics)} title="Copy lyrics to the clipboard. Does not change suno.com.">Copy lyrics</button>
+        <button type="button" onClick={download} title="Preview a download into the folder chosen in Settings. Needs confirm. Does not change suno.com.">Download…</button>
         <HelpTip
           label="Download"
           does="Saves an MP3 or WAV into the folder chosen in Settings, after a preview."

@@ -4,6 +4,7 @@ import { Stars } from "./Stars";
 import { clock } from "./TrackTable";
 import type { AudioDevice, PlayerStatus } from "./types";
 import { nextTheme, themeLabel, type Theme } from "./theme";
+import { HelpTip, helpTitle } from "./HelpTip";
 
 export type LibraryView = "songs" | "albums" | "playlists";
 
@@ -33,6 +34,7 @@ interface Props {
   onMini: () => void;
   theme: Theme;
   onTheme: (theme: Theme) => void;
+  onHelp: () => void;
 }
 
 const REPEAT_NEXT: Record<PlayerStatus["repeat"], PlayerStatus["repeat"]> = {
@@ -133,6 +135,7 @@ export function Toolbar({
   onMini,
   theme,
   onTheme,
+  onHelp,
 }: Props) {
   const state = status?.state ?? "stopped";
   const playing = state === "playing";
@@ -164,42 +167,49 @@ export function Toolbar({
   return (
     <header className="toolbar" role="toolbar" aria-label="Playback">
       <div className="toolbar-group toolbar-transport">
-        <button type="button" className="icon-btn" aria-label="Previous" disabled={!active} onClick={onPrevious}>
+        <button type="button" className="icon-btn" aria-label="Previous" title={helpTitle("previous")} disabled={!active} onClick={onPrevious}>
           <PrevIcon />
         </button>
+        <HelpTip id="previous" />
         <button
           type="button"
           className="icon-btn play-btn"
           aria-label={playing ? "Pause" : "Play"}
+          title={helpTitle("play")}
           disabled={!active}
           onClick={onPlayPause}
         >
           {playing ? <PauseIcon /> : <PlayIcon />}
         </button>
-        <button type="button" className="icon-btn" aria-label="Next" disabled={!active} onClick={onNext}>
+        <HelpTip id="play" />
+        <button type="button" className="icon-btn" aria-label="Next" title={helpTitle("next")} disabled={!active} onClick={onNext}>
           <NextIcon />
         </button>
+        <HelpTip id="next" />
         <button
           type="button"
           className="icon-btn"
           aria-label={shuffle ? "Shuffle on" : "Shuffle off"}
+          title={helpTitle("shuffle")}
           aria-pressed={shuffle}
           data-mode={shuffle ? "on" : "off"}
           onClick={() => onShuffle(!shuffle)}
         >
           <ShuffleIcon />
         </button>
+        <HelpTip id="shuffle" />
         <button
           type="button"
           className="icon-btn"
           aria-label={REPEAT_LABEL[repeat]}
-          title={REPEAT_LABEL[repeat]}
+          title={helpTitle("repeat")}
           aria-pressed={repeat !== "off"}
           data-mode={repeat}
           onClick={cycleRepeat}
         >
           <RepeatIcon />
         </button>
+        <HelpTip id="repeat" />
       </div>
 
       <div className="toolbar-group toolbar-now">
@@ -212,7 +222,7 @@ export function Toolbar({
             {artist}
           </span>
         </div>
-        <div className="now-stars">
+        <div className="now-stars" title={helpTitle("rating")}>
           <Stars
             value={stars}
             disabled={!path}
@@ -222,12 +232,14 @@ export function Toolbar({
               onRate(path, rating);
             }}
           />
+          <HelpTip id="rating" />
         </div>
         <div className="now-seek">
           <span className="now-time">{clock(seek.value)}</span>
           <input
             type="range"
             aria-label="Seek"
+            title={helpTitle("seek")}
             min={0}
             max={duration && duration > 0 ? duration : 0}
             step={0.1}
@@ -235,6 +247,7 @@ export function Toolbar({
             disabled={!duration}
             {...seek.bind}
           />
+          <HelpTip id="seek" />
           <span className="now-time">{duration ? clock(duration) : "0:00"}</span>
         </div>
       </div>
@@ -244,24 +257,29 @@ export function Toolbar({
           type="button"
           className="icon-btn"
           aria-label={muted ? "Unmute" : "Mute"}
+          title={helpTitle("mute")}
           aria-pressed={muted}
           onClick={() => onVolume(muted ? remembered.current || 1 : 0)}
         >
           {muted ? <SpeakerOffIcon /> : <SpeakerIcon />}
         </button>
+        <HelpTip id="mute" />
         <input
           className="volume"
           type="range"
           aria-label="Volume"
+          title={helpTitle("volume")}
           min={0}
           max={1}
           step={0.01}
           value={vol.value}
           {...vol.bind}
         />
+        <HelpTip id="volume" />
         <select
           className="device"
           aria-label="Audio output"
+          title={helpTitle("device")}
           value={device ?? ""}
           onChange={(e) => onDevice(e.target.value)}
         >
@@ -273,6 +291,7 @@ export function Toolbar({
             </option>
           ))}
         </select>
+        <HelpTip id="device" />
       </div>
 
       <div className="toolbar-group toolbar-nav">
@@ -283,37 +302,49 @@ export function Toolbar({
               type="button"
               role="tab"
               aria-selected={view === id}
+              title={helpTitle(id === "songs" ? "songsView" : id === "albums" ? "albumsView" : "playlistsView")}
               onClick={() => onView(id)}
             >
               {id === "songs" ? "Songs" : id === "albums" ? "Albums" : "Playlists"}
             </button>
           ))}
         </div>
+        <HelpTip id="songsView" />
         <input
           className="toolbar-search"
           type="search"
           placeholder="Search"
           aria-label="Search"
+          title={helpTitle("search")}
           value={search}
           onChange={(e) => onSearch(e.target.value)}
         />
-        <button type="button" aria-label="Play queue" title="Play queue (Q)" aria-pressed={queueOpen} onClick={onQueue}>
+        <HelpTip id="search" />
+        <button type="button" aria-label="Play queue" title={helpTitle("queue")} aria-pressed={queueOpen} onClick={onQueue}>
           Queue
         </button>
-        <button type="button" aria-label="Mini-player" title="Mini-player (Ctrl+Shift+M)" onClick={onMini}>
+        <HelpTip id="queue" />
+        <button type="button" aria-label="Mini-player" title={helpTitle("mini")} onClick={onMini}>
           Mini
         </button>
+        <HelpTip id="mini" />
         <button
           type="button"
           aria-label={themeLabel(theme)}
-          title={themeLabel(theme) + " (click to change)"}
+          title={helpTitle("theme")}
           onClick={() => onTheme(nextTheme(theme))}
         >
           {theme === "dark" ? "Dark" : theme === "light" ? "Light" : "Auto"}
         </button>
-        <button type="button" className="icon-btn" aria-label="Settings" title="Settings" onClick={onSettings}>
+        <HelpTip id="theme" />
+        <button type="button" className="icon-btn" aria-label="Settings" title={helpTitle("settings")} onClick={onSettings}>
           <GearIcon />
         </button>
+        <HelpTip id="settings" />
+        <button type="button" aria-label="Help" title={helpTitle("help")} onClick={onHelp}>
+          ?
+        </button>
+        <HelpTip id="help" />
       </div>
     </header>
   );

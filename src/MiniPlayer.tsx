@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent } from
 import { invoke } from "@tauri-apps/api/core";
 import { clock } from "./TrackTable";
 import type { PlayerStatus } from "./types";
+import { HelpTip, helpTitle } from "./HelpTip";
 
 interface Props {
   status: PlayerStatus | null;
@@ -72,21 +73,23 @@ export function MiniPlayer({
           <span className="now-artist">{artist}</span>
         </div>
         <div className="mini-transport">
-          <button type="button" onClick={onPrevious} disabled={!path} aria-label="Previous">
+          <button type="button" onClick={onPrevious} disabled={!path} aria-label="Previous" title={helpTitle("previous")}>
             ⏮
           </button>
-          <button type="button" onClick={onPlayPause} disabled={!path} aria-label={playing ? "Pause" : "Play"}>
+          <button type="button" onClick={onPlayPause} disabled={!path} aria-label={playing ? "Pause" : "Play"} title={helpTitle("play")}>
             {playing ? "⏸" : "▶"}
           </button>
-          <button type="button" onClick={onNext} disabled={!path} aria-label="Next">
+          <button type="button" onClick={onNext} disabled={!path} aria-label="Next" title={helpTitle("next")}>
             ⏭
           </button>
+          <HelpTip id="play" />
         </div>
         <div className="now-seek">
           <span className="now-time">{clock(seekValue)}</span>
           <input
             type="range"
             aria-label="Seek"
+            title={helpTitle("seek")}
             min={0}
             max={duration && duration > 0 ? duration : 0}
             step={0.1}
@@ -116,6 +119,7 @@ export function MiniPlayer({
             className="volume"
             type="range"
             aria-label="Volume"
+            title={helpTitle("volume")}
             min={0}
             max={1}
             step={0.01}
@@ -126,7 +130,8 @@ export function MiniPlayer({
             <input type="checkbox" checked={alwaysOnTop} onChange={(e) => onAlwaysOnTop(e.target.checked)} />
             Always on top
           </label>
-          <button type="button" onClick={onRestore}>
+          <HelpTip id="alwaysOnTop" />
+          <button type="button" onClick={onRestore} title={helpTitle("mini")}>
             Full window
           </button>
         </div>

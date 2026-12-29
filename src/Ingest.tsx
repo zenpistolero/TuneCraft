@@ -490,12 +490,26 @@ export function IngestPanel({
           Organize, rename, copy and quarantine are a separate preview, then confirm, then undo.
         </p>
         <div className="tabs">
-          <button type="button" className={"tab" + (mode === "basic" ? " active" : "")} onClick={() => setMode("basic")}>
+          <button type="button" className={"tab" + (mode === "basic" ? " active" : "")} onClick={() => setMode("basic")} title="Preset cards. Zero-touch catalog is the default and does not write music files.">
             Basic
           </button>
-          <button type="button" className={"tab" + (mode === "advanced" ? " active" : "")} onClick={() => setMode("advanced")}>
+          <HelpTip
+            label="Basic ingest"
+            does="Shows preset cards. Zero-touch catalog is the default."
+            doesNot="Does not write music files until you preview and confirm a write plan."
+            touchesDisk={false}
+            usesNetwork={false}
+          />
+          <button type="button" className={"tab" + (mode === "advanced" ? " active" : "")} onClick={() => setMode("advanced")} title="Every ingest option, with disk and network badges.">
             Advanced
           </button>
+          <HelpTip
+            label="Advanced ingest"
+            does="Exposes scope, hashing, integrity, organize, and fingerprint options."
+            doesNot="Does not skip the preview-and-confirm step for writes."
+            touchesDisk={false}
+            usesNetwork={false}
+          />
         </div>
 
         {mode === "basic" && caps && (
@@ -848,10 +862,17 @@ export function IngestPanel({
             </div>
             {orgPlan.warnings.length > 0 && <p className="muted">{orgPlan.warnings.join(" ")}</p>}
             <div className="ff-buttons">
-              <button type="button" className="primary" onClick={applyPlan} disabled={busy}>
+              <button type="button" className="primary" onClick={applyPlan} disabled={busy} title="Writes the previewed organize plan. Requires this confirmation.">
                 Confirm & Apply
               </button>
-              <button type="button" onClick={() => undoPlan(orgPlan.id)} disabled={busy}>
+              <HelpTip
+                label="Confirm organize"
+                does="Applies the previewed rename, move, copy, or quarantine plan."
+                doesNot="Does not run until you click Confirm. Undo reverses an applied plan."
+                touchesDisk={true}
+                usesNetwork={false}
+              />
+              <button type="button" onClick={() => undoPlan(orgPlan.id)} disabled={busy} title="Restores paths from the journal. Does not permanently delete files.">
                 Undo
               </button>
             </div>
@@ -948,10 +969,17 @@ export function IngestPanel({
               />
             </label>
             <div className="ff-buttons">
-              <button type="button" onClick={runLookup} disabled={busy}>
+              <button type="button" onClick={runLookup} disabled={busy} title="Sends fingerprints and durations to AcoustID. Needs your keys. Does not send audio.">
                 Look up AcoustID
               </button>
-              <button type="button" onClick={refreshFingerprint} disabled={busy}>
+              <HelpTip
+                label="Look up AcoustID"
+                does="Looks up stored fingerprints on AcoustID and MusicBrainz."
+                doesNot="Does not send audio. Does not write tags until you confirm a write-back."
+                touchesDisk={false}
+                usesNetwork={true}
+              />
+              <button type="button" onClick={refreshFingerprint} disabled={busy} title="Reloads fingerprint matches from the database. Does not use the network.">
                 Refresh results
               </button>
               <button
@@ -1086,18 +1114,35 @@ export function IngestPanel({
         )}
 
         <div className="ff-buttons ingest-actions">
-          <button type="button" onClick={runPlan} disabled={busy}>
+          <button type="button" onClick={runPlan} disabled={busy} title="Dry-run: counts files and shows what would happen. Does not write music files.">
             Preview plan
           </button>
+          <HelpTip
+            label="Preview plan"
+            does="Validates the chosen ingest or organize options and shows a dry run."
+            doesNot="Does not write music files."
+            touchesDisk={false}
+            usesNetwork={false}
+          />
           {!organizing && (
             <button
               type="button"
               className="primary"
               onClick={run}
               disabled={busy || opts.file_touch !== "zero_touch"}
+              title="Catalogs files into the database. Opens music files for reading only."
             >
               Run zero-touch pass
             </button>
+          )}
+          {!organizing && (
+            <HelpTip
+              label="Zero-touch pass"
+              does="Reads tags and fills the library database."
+              doesNot="Does not write tags, rename files, or use the network."
+              touchesDisk={false}
+              usesNetwork={false}
+            />
           )}
         </div>
       </div>

@@ -86,21 +86,21 @@ export function ColumnBrowser({
   return (
     <div className="browser">
       <Column
-        title="Genre"
+        title="Genre. Filters the songs list. Does not change tags."
         column="genre"
         values={genres}
         selected={sel.genres}
         onPick={(genres) => onChange({ genres, artists: [], albums: [] })}
       />
       <Column
-        title="Artist"
+        title="Artist. Filters albums and songs. Does not change tags."
         column="artist"
         values={artists}
         selected={sel.artists}
         onPick={(artists) => onChange({ ...sel, artists, albums: [] })}
       />
       <Column
-        title="Album"
+        title="Album. Filters the songs list. Does not change tags."
         column="album"
         values={albums}
         selected={sel.albums}

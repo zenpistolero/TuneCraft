@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ProgressLine, mb, useFfmpeg } from "./ffmpeg";
-import { HelpTip } from "./HelpTip";
+import { HelpTip, helpTitle } from "./HelpTip";
 import type { LibraryRoot, RelinkLogRow, Settings } from "./types";
 import { applyTheme, normalizeTheme, type Theme } from "./theme";
 
@@ -62,7 +62,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <MediaServerTab />
         ) : (
         <section>
-          <h3>Extra formats (FFmpeg)</h3>
+          <h3>Extra formats (FFmpeg) <HelpTip id="ffmpeg" /></h3>
           <p className="muted">
             TuneCraft plays MP3, AAC/M4A, FLAC, Ogg Vorbis, WAV and ALAC itself. Windows Media Audio (WMA, including WMA Lossless)
             and other formats need the free FFmpeg program. FFmpeg is not part of TuneCraft: it is downloaded from its publisher
@@ -84,7 +84,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               {error && <p className="error">{error}</p>}
               <div className="ff-buttons">
                 {status.download ? (
-                  <button disabled={busy || status.source === "managed" && status.managedInstalled} onClick={install}>
+                  <button disabled={busy || status.source === "managed" && status.managedInstalled} onClick={install} title={helpTitle("ffmpeg")}>
                     Enable extra formats (FFmpeg)
                   </button>
                 ) : (
@@ -167,7 +167,7 @@ function AppearanceTab() {
   };
   return (
     <section>
-      <h3>Theme</h3>
+      <h3>Theme <HelpTip id="theme" /></h3>
       <p className="muted">Light, dark, or follow the operating system. The choice is remembered.</p>
       <label>
         Theme{" "}
@@ -186,6 +186,7 @@ function AppearanceTab() {
         <input type="checkbox" checked={restore} onChange={(e) => saveRestore(e.target.checked)} />
         Restore session on launch
       </label>
+      <HelpTip id="restoreSession" />
       {error && <p className="error">{error}</p>}
     </section>
   );
@@ -213,7 +214,7 @@ function PlaybackTab() {
   };
   return (
     <section>
-      <h3>ReplayGain</h3>
+      <h3>ReplayGain <HelpTip id="replaygain" /></h3>
       <p className="muted">
         ReplayGain evens out loudness using tags already in the files. Track uses each song's own gain; Album keeps
         an album's relative loudness. Peak tags prevent clipping. Music files are never written.
@@ -284,7 +285,7 @@ function LibraryTab() {
 
   return (
     <section>
-      <h3>Library folders</h3>
+      <h3>Library folders <HelpTip id="addFolder" /></h3>
       <p className="muted">
         TuneCraft scans and watches every folder listed here. An unplugged drive is marked offline: its songs stay in
         the library and are not treated as missing.
@@ -334,7 +335,8 @@ function LibraryTab() {
         </div>
       ) : (
         <div className="ff-buttons">
-          <button onClick={() => setConfirming(true)} disabled={!orphans}>Forget missing files…</button>
+          <button onClick={() => setConfirming(true)} disabled={!orphans} title={helpTitle("forgetMissing")}>Forget missing files…</button>
+          <HelpTip id="forgetMissing" />
         </div>
       )}
       {note && <p>{note}</p>}

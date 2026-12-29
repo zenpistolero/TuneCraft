@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./AgentPanel.css";
+import { HelpTip } from "./HelpTip";
 
 interface ApiInfo {
   enabled: boolean;
@@ -35,7 +36,7 @@ export function AgentPanel({ onClose }: { onClose: () => void }) {
   return (
     <div className="agent-backdrop" onClick={onClose}>
       <div className="agent-panel" onClick={(e) => e.stopPropagation()}>
-        <h3>Agent control</h3>
+        <h3>Agent control <HelpTip id="agent" /></h3>
         <p>
           Lets scripts, the <code>tunecraft</code> command-line tool and AI agents (through MCP) control this player. It only
           listens on this computer and every request needs a secret token. Off by default.
@@ -45,6 +46,7 @@ export function AgentPanel({ onClose }: { onClose: () => void }) {
             <label className="agent-row">
               <input type="checkbox" checked={info.enabled} onChange={(e) => set(e.target.checked)} />
               Allow local control
+              <HelpTip id="allowLocal" />
               <span className={info.running ? "agent-on" : "agent-off"}>{info.running ? "● running" : "○ off"}</span>
             </label>
             <label className="agent-row">

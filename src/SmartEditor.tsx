@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Rule, SmartRules } from "./types";
+import { HelpTip } from "./HelpTip";
 
 type Kind = "text" | "num" | "bool" | "date";
 const FIELDS: { key: string; label: string; kind: Kind }[] = [
@@ -105,6 +106,7 @@ export function SmartEditor({ initial, onSave, onCancel }: { initial: SmartRules
   return (
     <div className="smart">
       <div>
+        <HelpTip id="newSmart" />
         Match{" "}
         <select value={r.matchAny ? "any" : "all"} onChange={(e) => setR({ ...r, matchAny: e.target.value === "any" })}>
           <option value="all">all</option>
@@ -138,7 +140,7 @@ export function SmartEditor({ initial, onSave, onCancel }: { initial: SmartRules
               ))}
             </select>
             <ValueInput rule={rule} onChange={(value) => setRule(i, { value })} />
-            <button onClick={() => setR({ ...r, rules: r.rules.filter((_, j) => j !== i) })} title="Remove rule">
+            <button onClick={() => setR({ ...r, rules: r.rules.filter((_, j) => j !== i) })} title="Remove this rule. Does not change music files.">
               ✕
             </button>
           </div>
