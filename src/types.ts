@@ -23,6 +23,15 @@ export interface Settings {
   sunoDownloadFormat?: string;
   autoHideOneStar?: boolean;
   sunoArtistName?: string | null;
+  mediaServerEnabled?: boolean;
+  mediaServerDlna?: boolean;
+  mediaServerSubsonic?: boolean;
+  mediaServerName?: string;
+  mediaServerPort?: number;
+  mediaServerInterface?: string;
+  mediaServerIncludeHidden?: boolean;
+  mediaServerIncludeSuno?: boolean;
+  mediaServerAllowOutside?: boolean;
 }
 export interface QueueItem {
   position: number;

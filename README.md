@@ -10,7 +10,7 @@ A familiar iTunes-style app without the bloat.
 > `tunecraft problems`. You can rate tracks (half stars), mark favorites, fill four custom
 > fields, pick columns and sort by several columns, build manual and smart playlists (export them as M3U8), and play
 > and skip counts are tracked. Playlists can be grouped in folders, reordered by drag-and-drop, imported from M3U/M3U8, and ratings and playlists can be imported from an Apple Music Library.xml after a preview. The last view and paused queue can be restored on the next launch, and the theme can follow the system or stay light or dark. Ratings, counts and playlist entries follow a file when it is moved or renamed, even
-> across tag edits (matched by a hash of the audio data). You can edit tags and cover art on one track or a selection: every write is planned, previewed, confirmed, and can be undone. You can also preview, confirm and undo organize, rename, copy-to-managed-folder and quarantine; quarantine never permanently deletes a file. See [ROADMAP.md](ROADMAP.md).
+> across tag edits (matched by a hash of the audio data). You can edit tags and cover art on one track or a selection: every write is planned, previewed, confirmed, and can be undone. You can also preview, confirm and undo organize, rename, copy-to-managed-folder and quarantine; quarantine never permanently deletes a file. An optional LAN media server (DLNA/UPnP AV and OpenSubsonic, off by default) lets TVs and phone apps play the library, including Suno cloud tracks, without sharing your Suno login. See [ROADMAP.md](ROADMAP.md) and [docs/MEDIA_SERVER_ADAPTERS.md](docs/MEDIA_SERVER_ADAPTERS.md).
 
 ## Goals
 

@@ -677,6 +677,51 @@ pub fn definitions() -> Vec<Value> {
             obj(json!({}), &[]),
         ),
         tool(
+            "media_server_status",
+            "LAN media server status: running, URL, adapters, recent clients. Never returns passwords or Suno credentials.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "media_server_start",
+            "Turn the LAN media server on. Off by default. LAN-only unless the user enabled allow-outside.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "media_server_stop",
+            "Turn the LAN media server off.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "media_server_config",
+            "Read media server settings, or apply a patch (enabled, dlna, subsonic, friendlyName, port, interface, includeHidden, includeSuno, allowOutside).",
+            obj(
+                json!({
+                    "enabled": {"type": "boolean"},
+                    "dlna": {"type": "boolean"},
+                    "subsonic": {"type": "boolean"},
+                    "friendlyName": {"type": "string"},
+                    "port": {"type": "integer"},
+                    "interface": {"type": "string"},
+                    "includeHidden": {"type": "boolean"},
+                    "includeSuno": {"type": "boolean"},
+                    "allowOutside": {"type": "boolean"}
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "media_server_users",
+            "List Subsonic users, or set/remove one. Passwords are stored locally like Suno credentials and never returned.",
+            obj(
+                json!({
+                    "username": {"type": "string"},
+                    "password": {"type": "string"},
+                    "remove": {"type": "boolean"}
+                }),
+                &[],
+            ),
+        ),
+        tool(
             "fetch_art",
             "Look up album cover art online (MusicBrainz and the Cover Art Archive). With albumArtist and album, fetches that one album now. With missing: true, starts the background search for every album that has no cover (retryNone also searches again where an earlier search found nothing). With cancel: true, stops that search after the current album. With no arguments, returns progress and how many covers are saved. Refused while Online covers is off in the app; this tool does not turn that on. Music files are never written (images stay in the app data folder). Local art still wins for display. MusicBrainz is limited to about one request per second.",
             obj(
@@ -1061,6 +1106,30 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
                 json!({ "confirm": args.get("confirm").and_then(Value::as_bool).unwrap_or(false) }),
             ),
         ),
+        "media_server_status" => ("GET", "/v1/media-server/status".into(), None),
+        "media_server_start" => ("POST", "/v1/media-server/start".into(), Some(json!({}))),
+        "media_server_stop" => ("POST", "/v1/media-server/stop".into(), Some(json!({}))),
+        "media_server_config" => {
+            if args.as_object().is_some_and(|o| !o.is_empty()) {
+                ("POST", "/v1/media-server/config".into(), body())
+            } else {
+                ("GET", "/v1/media-server/config".into(), None)
+            }
+        }
+        "media_server_users" => {
+            if args.get("remove").and_then(Value::as_bool) == Some(true) {
+                let name = need_s(args, "username")?;
+                (
+                    "DELETE",
+                    format!("/v1/media-server/users/{}", enc(&name)),
+                    None,
+                )
+            } else if args.get("username").is_some() && args.get("password").is_some() {
+                ("POST", "/v1/media-server/users".into(), body())
+            } else {
+                ("GET", "/v1/media-server/users".into(), None)
+            }
+        }
         "fetch_art" => {
             if args.get("cancel").and_then(Value::as_bool).unwrap_or(false) {
                 ("POST", "/v1/art/cancel".into(), None)

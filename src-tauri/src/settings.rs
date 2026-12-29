@@ -63,6 +63,27 @@ pub struct Settings {
     pub auto_hide_one_star: bool,
     /// Artist name written into downloaded Suno files; empty uses the Suno handle.
     pub suno_artist_name: Option<String>,
+    /// LAN media server. Off by default.
+    pub media_server_enabled: bool,
+    /// DLNA / UPnP AV adapter. On when the media server is on, unless the user turns it off.
+    #[serde(default = "default_true")]
+    pub media_server_dlna: bool,
+    /// OpenSubsonic adapter. On when the media server is on, unless the user turns it off.
+    #[serde(default = "default_true")]
+    pub media_server_subsonic: bool,
+    /// Name shown to TVs and phone apps.
+    pub media_server_name: String,
+    /// HTTP port; 0 means 8200.
+    pub media_server_port: u16,
+    /// Interface name or IP to bind; empty means every private LAN address.
+    pub media_server_interface: String,
+    /// Include Hidden tracks in the media server. Off by default.
+    pub media_server_include_hidden: bool,
+    /// Include Suno cloud tracks. On by default.
+    #[serde(default = "default_true")]
+    pub media_server_include_suno: bool,
+    /// Allow clients that are not on a private LAN address. Off by default.
+    pub media_server_allow_outside: bool,
 }
 
 impl Default for Settings {
@@ -89,6 +110,15 @@ impl Default for Settings {
             suno_download_format: "mp3".into(),
             auto_hide_one_star: false,
             suno_artist_name: None,
+            media_server_enabled: false,
+            media_server_dlna: true,
+            media_server_subsonic: true,
+            media_server_name: "TuneCraft".into(),
+            media_server_port: 0,
+            media_server_interface: String::new(),
+            media_server_include_hidden: false,
+            media_server_include_suno: true,
+            media_server_allow_outside: false,
         }
     }
 }

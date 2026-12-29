@@ -12,8 +12,8 @@ License checks:
 
 | License | Crates |
 |---|---|
-| `MIT OR Apache-2.0` | 284 |
-| `MIT` | 132 |
+| `MIT OR Apache-2.0` | 286 |
+| `MIT` | 133 |
 | `Apache-2.0 OR MIT` | 61 |
 | `Zlib OR Apache-2.0 OR MIT` | 23 |
 | `MIT/Apache-2.0` | 21 |
@@ -50,6 +50,7 @@ License checks:
 | `CC0-1.0` | 1 |
 | `CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception` | 1 |
 | `CDLA-Permissive-2.0` | 1 |
+| `MIT OR BSD-3-Clause` | 1 |
 | `Zlib OR MIT OR Apache-2.0` | 1 |
 
 ## npm license summary
@@ -289,6 +290,7 @@ License checks:
 | ident_case | 1.0.1 | `MIT/Apache-2.0` | https://github.com/TedDriggs/ident_case |
 | idna | 1.1.0 | `MIT OR Apache-2.0` | https://github.com/servo/rust-url/ |
 | idna_adapter | 1.2.2 | `Apache-2.0 OR MIT` | https://github.com/hsivonen/idna_adapter |
+| if-addrs | 0.13.4 | `MIT OR BSD-3-Clause` | https://github.com/messense/if-addrs |
 | image | 0.25.10 | `MIT OR Apache-2.0` | https://github.com/image-rs/image |
 | image-webp | 0.2.5 | `MIT OR Apache-2.0` | https://github.com/image-rs/image-webp |
 | indexmap | 1.9.3 | `Apache-2.0 OR MIT` | https://github.com/bluss/indexmap |
@@ -346,6 +348,7 @@ License checks:
 | mach2 | 0.6.0 | `BSD-2-Clause OR MIT OR Apache-2.0` | https://github.com/JohnTitor/mach2 |
 | malloc_buf | 0.0.6 | `MIT` | https://github.com/SSheldon/malloc_buf |
 | markup5ever | 0.40.0 | `MIT OR Apache-2.0` | https://github.com/servo/html5ever |
+| md-5 | 0.10.6 | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hashes |
 | memchr | 2.8.4 | `Unlicense OR MIT` | https://github.com/BurntSushi/memchr |
 | memoffset | 0.7.1 | `MIT` | https://github.com/Gilnaa/memoffset |
 | memoffset | 0.9.1 | `MIT` | https://github.com/Gilnaa/memoffset |
@@ -429,7 +432,9 @@ License checks:
 | proc-macro-crate | 3.5.0 | `MIT OR Apache-2.0` | https://github.com/bkchr/proc-macro-crate |
 | proc-macro2 | 1.0.107 | `MIT OR Apache-2.0` | https://github.com/dtolnay/proc-macro2 |
 | pxfm | 0.1.30 | `BSD-3-Clause OR Apache-2.0` | https://github.com/awxkee/pxfm |
+| qrcode | 0.14.1 | `MIT OR Apache-2.0` | https://github.com/kennytm/qrcode-rust |
 | quick-error | 2.0.1 | `MIT/Apache-2.0` | http://github.com/tailhook/quick-error |
+| quick-xml | 0.38.4 | `MIT` | https://github.com/tafia/quick-xml |
 | quick-xml | 0.42.0 | `MIT` | https://github.com/tafia/quick-xml |
 | quote | 1.0.47 | `MIT OR Apache-2.0` | https://github.com/dtolnay/quote |
 | r-efi | 5.3.0 | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | https://github.com/r-efi/r-efi |

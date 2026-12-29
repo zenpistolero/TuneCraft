@@ -185,6 +185,39 @@ enum Cmd {
         #[command(subcommand)]
         cmd: SunoCmd,
     },
+    /// LAN media server (DLNA / OpenSubsonic)
+    MediaServer {
+        #[command(subcommand)]
+        cmd: MediaServerCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum MediaServerCmd {
+    /// Running state, URL, adapters and recent clients
+    Status,
+    /// Turn the media server on
+    Start,
+    /// Turn the media server off
+    Stop,
+    /// Show or change configuration (JSON object)
+    Config {
+        /// Optional JSON patch, e.g. {"friendlyName":"Living Room"}
+        patch: Option<String>,
+    },
+    /// List Subsonic users, or add/remove one
+    Users {
+        #[command(subcommand)]
+        cmd: Option<MediaServerUsersCmd>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum MediaServerUsersCmd {
+    /// Create or update a user. The password is stored locally and never logged.
+    Set { username: String, password: String },
+    /// Remove a user (at least one must remain)
+    Remove { username: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1215,6 +1248,7 @@ fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
         }
         Cmd::Ingest { cmd } => return ingest_cmd(cli, cmd, api, out),
         Cmd::Suno { cmd } => return suno_cmd(cli, cmd, api, out),
+        Cmd::MediaServer { cmd } => return media_server_cmd(cli, cmd, api, out),
         Cmd::Events | Cmd::Mcp => return Err("handled elsewhere".into()),
     };
     if json_out {
@@ -1280,6 +1314,51 @@ fn suno_cmd(cli: &Cli, cmd: &SunoCmd, api: &dyn Api, out: &mut dyn Write) -> Res
         )?,
         SunoCmd::Hide { id } => ok(api, "POST", "/v1/suno/hide", Some(json!({ "id": id })))?,
         SunoCmd::Unhide { id } => ok(api, "POST", "/v1/suno/unhide", Some(json!({ "id": id })))?,
+    };
+    if cli.json {
+        writeln!(out, "{reply}").map_err(|e| e.to_string())
+    } else {
+        writeln!(out, "{reply}").map_err(|e| e.to_string())
+    }
+}
+
+fn media_server_cmd(
+    cli: &Cli,
+    cmd: &MediaServerCmd,
+    api: &dyn Api,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let reply = match cmd {
+        MediaServerCmd::Status => ok(api, "GET", "/v1/media-server/status", None)?,
+        MediaServerCmd::Start => ok(api, "POST", "/v1/media-server/start", Some(json!({})))?,
+        MediaServerCmd::Stop => ok(api, "POST", "/v1/media-server/stop", Some(json!({})))?,
+        MediaServerCmd::Config { patch } => {
+            if let Some(p) = patch {
+                ok(
+                    api,
+                    "POST",
+                    "/v1/media-server/config",
+                    Some(json_arg(p, "media server config")?),
+                )?
+            } else {
+                ok(api, "GET", "/v1/media-server/config", None)?
+            }
+        }
+        MediaServerCmd::Users { cmd } => match cmd {
+            None => ok(api, "GET", "/v1/media-server/users", None)?,
+            Some(MediaServerUsersCmd::Set { username, password }) => ok(
+                api,
+                "POST",
+                "/v1/media-server/users",
+                Some(json!({ "username": username, "password": password })),
+            )?,
+            Some(MediaServerUsersCmd::Remove { username }) => ok(
+                api,
+                "DELETE",
+                &format!("/v1/media-server/users/{}", enc(username)),
+                None,
+            )?,
+        },
     };
     if cli.json {
         writeln!(out, "{reply}").map_err(|e| e.to_string())
