@@ -21,6 +21,8 @@ import { Toolbar, type LibraryView } from "./Toolbar";
 import { QueuePanel } from "./QueuePanel";
 import { MiniPlayer } from "./MiniPlayer";
 import { PlaylistTree } from "./PlaylistTree";
+import { HelpViewer } from "./HelpViewer";
+import { HelpTip, helpTitle } from "./HelpTip";
 import { applyTheme, normalizeTheme, type Theme } from "./theme";
 import type {
   AlbumRow,
@@ -94,6 +96,7 @@ function App() {
   const [showProblems, setShowProblems] = useState(false);
   const [showIngest, setShowIngest] = useState(false);
   const [showAudit, setShowAudit] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
   const [libraryFilter, setLibraryFilter] = useState<"all" | "suno" | "hidden">("all");
   const [sunoTrack, setSunoTrack] = useState<Track | null>(null);
   const [selectedTrack, setSelectedTrack] = useState<Track | null>(null);
@@ -182,6 +185,11 @@ function App() {
       return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "F1") {
+        e.preventDefault();
+        setShowHelp(true);
+        return;
+      }
       if (typing(e.target)) return;
       const vol = status?.volume ?? 1;
       if (vol > 0.001) mutedVol.current = vol;
@@ -579,6 +587,7 @@ function App() {
           onVolume={(volume) => run("set_volume", { volume })}
           onRestore={() => void leaveMini()}
         />
+        {showHelp && <HelpViewer onClose={() => setShowHelp(false)} />}
       </div>
     );
   }
@@ -617,7 +626,9 @@ function App() {
         onMini={toggleMini}
         theme={theme}
         onTheme={changeTheme}
+        onHelp={() => setShowHelp(true)}
       />
+      {showHelp && <HelpViewer onClose={() => setShowHelp(false)} />}
       {showAgent && <AgentPanel onClose={() => setShowAgent(false)} />}
 
       {(progress || message || error || info.audioNotice || info.hashing) && (
@@ -649,7 +660,10 @@ function App() {
       <div className="main">
         <nav className="side">
           <div className="library">
-            <button type="button" onClick={chooseFolder}>Add folder…</button>
+            <span className="help-row">
+              <button type="button" onClick={chooseFolder} title={helpTitle("addFolder")}>Add folder…</button>
+              <HelpTip id="addFolder" />
+            </span>
             {roots.length === 0 && <span className="folder">No library folder chosen</span>}
             {roots.map((r) => (
               <span key={r.path} className={"folder" + (r.online ? "" : " offline")} title={r.path}>
@@ -666,54 +680,82 @@ function App() {
                 {offlineRoots.length} folder{offlineRoots.length === 1 ? "" : "s"} offline
               </span>
             )}
-            <button type="button" onClick={scan} disabled={folders.length === 0 || progress !== null}>
-              Scan
-            </button>
-            <button type="button" onClick={() => setShowIngest(true)} title="Catalog, audit, organize, or quarantine. Writes need a preview and confirm.">
-              Ingest
-            </button>
-            <button type="button" onClick={() => setShowAudit(true)} title="Duplicate groups and scan problems">
-              Duplicates
-            </button>
-            {problemCount > 0 && (
-              <button type="button" onClick={() => setShowProblems(true)}>
-                Problems <span className="n">{problemCount}</span>
+            <span className="help-row">
+              <button type="button" onClick={scan} disabled={folders.length === 0 || progress !== null} title={helpTitle("scan")}>
+                Scan
               </button>
+              <HelpTip id="scan" />
+            </span>
+            <span className="help-row">
+              <button type="button" onClick={() => setShowIngest(true)} title={helpTitle("ingest")}>
+                Ingest
+              </button>
+              <HelpTip id="ingest" />
+            </span>
+            <span className="help-row">
+              <button type="button" onClick={() => setShowAudit(true)} title={helpTitle("duplicates")}>
+                Duplicates
+              </button>
+              <HelpTip id="duplicates" />
+            </span>
+            {problemCount > 0 && (
+              <span className="help-row">
+                <button type="button" onClick={() => setShowProblems(true)} title={helpTitle("problems")}>
+                  Problems <span className="n">{problemCount}</span>
+                </button>
+                <HelpTip id="problems" />
+              </span>
             )}
-            <button type="button" onClick={() => setShowAgent(true)} title="Let scripts and AI agents control TuneCraft">
-              Agent control
-            </button>
-            <button type="button" className={libraryFilter === "suno" ? "active" : ""} onClick={() => { setLibraryFilter("suno"); goto({ kind: "songs" }); }} title="Suno cloud tracks">
-              Suno
-            </button>
-            <button type="button" className={libraryFilter === "hidden" ? "active" : ""} onClick={() => { setLibraryFilter("hidden"); goto({ kind: "songs" }); }} title="Hidden tracks (TuneCraft only; suno.com is unchanged)">
-              Hidden
-            </button>
-            <button type="button" className={libraryFilter === "all" ? "active" : ""} onClick={() => setLibraryFilter("all")}>
-              All songs
-            </button>
+            <span className="help-row">
+              <button type="button" onClick={() => setShowAgent(true)} title={helpTitle("agent")}>
+                Agent control
+              </button>
+              <HelpTip id="agent" />
+            </span>
+            <span className="help-row">
+              <button type="button" className={libraryFilter === "suno" ? "active" : ""} onClick={() => { setLibraryFilter("suno"); goto({ kind: "songs" }); }} title={helpTitle("sunoFilter")}>
+                Suno
+              </button>
+              <HelpTip id="sunoFilter" />
+            </span>
+            <span className="help-row">
+              <button type="button" className={libraryFilter === "hidden" ? "active" : ""} onClick={() => { setLibraryFilter("hidden"); goto({ kind: "songs" }); }} title={helpTitle("hiddenFilter")}>
+                Hidden
+              </button>
+              <HelpTip id="hiddenFilter" />
+            </span>
+            <span className="help-row">
+              <button type="button" className={libraryFilter === "all" ? "active" : ""} onClick={() => setLibraryFilter("all")} title={helpTitle("allSongs")}>
+                All songs
+              </button>
+              <HelpTip id="allSongs" />
+            </span>
           </div>
           <div className="sidehead">
             <span>Playlists</span>
-            <button onClick={() => newPlaylist(false)} title="New playlist">
+            <button onClick={() => newPlaylist(false)} title={helpTitle("newPlaylist")}>
               +
             </button>
-            <button onClick={() => newPlaylist(true)} title="New smart playlist">
+            <HelpTip id="newPlaylist" />
+            <button onClick={() => newPlaylist(true)} title={helpTitle("newSmart")}>
               ✦+
             </button>
+            <HelpTip id="newSmart" />
             <button
               onClick={() => {
                 invoke<number>("playlist_folder_create", { name: "New folder", parentId: null })
                   .then(() => refreshPlaylists())
                   .catch(fail);
               }}
-              title="New folder"
+              title={helpTitle("newFolder")}
             >
               📁+
             </button>
-            <button onClick={importM3u} title="Import M3U/M3U8">
+            <HelpTip id="newFolder" />
+            <button onClick={importM3u} title={helpTitle("importM3u")}>
               ↧
             </button>
+            <HelpTip id="importM3u" />
           </div>
           <PlaylistTree
             playlists={playlists}
@@ -779,8 +821,10 @@ function App() {
               <h2>{view.album}</h2>
               <span className="meta">{(view.albumArtist || "Unknown Artist") + (view.year ? " · " + view.year : "")}</span>
               <button onClick={() => run("source_play", { source: base, offset: 0 })}>▶ Play album</button>
-              <button onClick={() => setFindingCover(true)}>Find cover online…</button>
+              <button onClick={() => setFindingCover(true)} title={helpTitle("findCover")}>Find cover online…</button>
+              <HelpTip id="findCover" />
               <button
+                title={helpTitle("editTags")}
                 onClick={() =>
                   invoke<Track[]>("source_page", { source: base, offset: 0, limit: 1000 })
                     .then(setEditingTags)
@@ -789,6 +833,7 @@ function App() {
               >
                 Edit tags…
               </button>
+              <HelpTip id="editTags" />
             </div>
           )}
 
@@ -817,7 +862,8 @@ function App() {
                 <button onClick={() => run("source_play", { source: base, offset: 0 })} disabled={current.tracks === 0}>
                   ▶ Play
                 </button>
-                <button onClick={exportPlaylist}>Export M3U8…</button>
+                <button onClick={exportPlaylist} title={helpTitle("exportPlaylist")}>Export M3U8…</button>
+                <HelpTip id="exportPlaylist" />
                 {current.smart && <button onClick={() => setEditingRules(!editingRules)}>{editingRules ? "Hide rules" : "Edit rules"}</button>}
                 <button className={confirmDelete ? "danger" : ""} onClick={deletePlaylist} onBlur={() => setConfirmDelete(false)}>
                   {confirmDelete ? "Click again to delete" : "Delete"}
@@ -842,7 +888,9 @@ function App() {
                 />
                 Column browser
               </label>
-              <button type="button" onClick={importItunes}>Import Apple library…</button>
+              <HelpTip id="columnBrowser" />
+              <button type="button" onClick={importItunes} title={helpTitle("importItunes")}>Import Apple library…</button>
+              <HelpTip id="importItunes" />
             </div>
           )}
           {view.kind === "songs" && showBrowser && (

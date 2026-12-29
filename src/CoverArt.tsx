@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { CoverCandidate, CoverJobStatus, ReviewItem, AlbumCoverInfo } from "./types";
+import { HelpTip, helpTitle } from "./HelpTip";
 
 // Online album covers (MusicBrainz and the Cover Art Archive). All the work happens in the backend;
 // this file only shows the choices. Local art always wins, and nothing is written to the music folder.
@@ -187,6 +188,7 @@ export function CoverFinder({
       <div className="coverdialog">
         <div className="coverdialoghead">
           <h3>Find cover online</h3>
+          <HelpTip id="findCover" />
           <button onClick={onClose}>Close</button>
         </div>
         <p>
@@ -252,9 +254,10 @@ export function CoverBar({
   const done = st ? st.done : 0;
   return (
     <span className="coverbar">
-      <button onClick={() => setOpen(!open)}>
+      <button onClick={() => setOpen(!open)} title={helpTitle("onlineCovers")}>
         {running ? "Covers " + done + " / " + (st?.total ?? 0) : "Online covers…"}
       </button>
+      <HelpTip id="onlineCovers" />
       {open && (
         <div className="coverpanel">
           <label>

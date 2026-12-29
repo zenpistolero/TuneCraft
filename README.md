@@ -109,7 +109,9 @@ Turn on **Agent control** in the toolbar and TuneCraft listens on 127.0.0.1 (off
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). AI coding agents: read [AGENTS.md](AGENTS.md) first.
+See [CONTRIBUTING.md](CONTRIBUTING.md). AI coding agents: read [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) first.
+
+User manual: [docs/MANUAL.md](docs/MANUAL.md). In the app, press **F1** or the **?** button. History: [CHANGELOG.md](CHANGELOG.md).
 
 ## Release builds
 

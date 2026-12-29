@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { ScanProblem } from "./types";
+import { HelpTip } from "./HelpTip";
 
 interface DupFile {
   path: string;
@@ -65,6 +66,7 @@ export function Audit({ onClose }: { onClose: () => void }) {
       <div className="modal problem-list" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>Duplicates & problems</h3>
+          <HelpTip id="duplicates" />
           <button type="button" onClick={onClose}>
             Close
           </button>

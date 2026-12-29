@@ -1,0 +1,368 @@
+/** Shared help copy. Hover titles and circled-i popovers both read from here. */
+
+export interface HelpCopy {
+  label: string;
+  does: string;
+  doesNot: string;
+  touchesDisk: boolean;
+  usesNetwork: boolean;
+  networkNote?: string;
+}
+
+export const HELP = {
+  previous: {
+    label: "Previous",
+    does: "Restarts the current track after 3 seconds; before that it steps back in the play order.",
+    doesNot: "Does not change ratings or files.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  play: {
+    label: "Play / Pause",
+    does: "Starts or pauses playback on the chosen output device. Space does the same.",
+    doesNot: "Does not write music files.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  next: {
+    label: "Next",
+    does: "Skips to the next track in the play order. Repeat-all wraps from the last track to the first.",
+    doesNot: "Does not delete tracks from the library.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  shuffle: {
+    label: "Shuffle",
+    does: "Plays a permutation of the queue, each track once per pass. Shortcut: S.",
+    doesNot: "Does not pick a fresh random track every song, and does not open the sound card by itself.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  repeat: {
+    label: "Repeat",
+    does: "Cycles off, repeat all, and repeat one. Shortcut: R.",
+    doesNot: "Does not change the library.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  seek: {
+    label: "Seek",
+    does: "Jumps to a position in the current track. Left and Right arrows skip 5 seconds.",
+    doesNot: "Does not edit the file.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  rating: {
+    label: "Rating",
+    does: "Stores a half-star rating in TuneCraft's database (0 is unrated).",
+    doesNot: "Does not write the rating into the music file.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  mute: {
+    label: "Mute",
+    does: "Silences playback and restores the previous volume when unmuted. Shortcut: M.",
+    doesNot: "Does not change the system mixer.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  volume: {
+    label: "Volume",
+    does: "Sets playback volume. Up and Down arrows change it in 5% steps.",
+    doesNot: "Does not change the system mixer.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  device: {
+    label: "Output device",
+    does: "Chooses the sound output. HDMI and display outputs are marked and never chosen automatically.",
+    doesNot: "Does not change the operating system's default device.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  songsView: {
+    label: "Songs",
+    does: "Shows the virtualized songs table.",
+    doesNot: "Does not start playback.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  albumsView: {
+    label: "Albums",
+    does: "Shows the album grid with cover art.",
+    doesNot: "Does not download covers until Online covers is on.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  playlistsView: {
+    label: "Playlists",
+    does: "Opens the playlist list.",
+    doesNot: "Does not change music files.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  search: {
+    label: "Search",
+    does: "Filters the current view as you type. Each word is a prefix match.",
+    doesNot: "Does not search inside audio or lyrics files.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  queue: {
+    label: "Play queue",
+    does: "Shows Up Next: reorder, remove, jump, or clear. Shortcut: Q.",
+    doesNot: "Does not change playlists or files.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  mini: {
+    label: "Mini-player",
+    does: "Shrinks the window to a compact player. Shortcut: Ctrl+Shift+M.",
+    doesNot: "Does not stop playback.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  theme: {
+    label: "Theme",
+    does: "Cycles Auto (follow the system), Light, and Dark. The choice is remembered.",
+    doesNot: "Does not change music files.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  settings: {
+    label: "Settings",
+    does: "Opens Extra formats, Library, Playback, Appearance, Suno, AcoustID, and Media Server.",
+    doesNot: "Does not write music files by itself.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  help: {
+    label: "Help",
+    does: "Opens the offline user manual. Shortcut: F1.",
+    doesNot: "Does not send anything over the network.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  addFolder: {
+    label: "Add folder",
+    does: "Adds a music folder to the library. Several folders, including drives that are sometimes offline, are allowed.",
+    doesNot: "Does not copy or move the files.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  scan: {
+    label: "Scan",
+    does: "Reads tags from every online library folder and updates the database in the app data folder. Folder watching then picks up later changes.",
+    doesNot: "Does not write tags or rename music files. Problem files are listed, not deleted.",
+    touchesDisk: true,
+    usesNetwork: false,
+  },
+  ingest: {
+    label: "Ingest",
+    does: "Opens catalog, audit, organize, quarantine, and fingerprint tools. A zero-touch pass is the default.",
+    doesNot: "Does not write music files until you preview and confirm a write plan.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  duplicates: {
+    label: "Duplicates",
+    does: "Shows exact copies, audio-identical files, and scan problems, with CSV or JSON export.",
+    doesNot: "Does not delete or rewrite music.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  problems: {
+    label: "Problems",
+    does: "Lists files the scan skipped or only partly read (corrupt, unsupported, DRM, partial tags).",
+    doesNot: "Does not repair or delete those files.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  agent: {
+    label: "Agent control",
+    does: "Lets scripts, the tunecraft command, and MCP agents control this player on 127.0.0.1 with a bearer token.",
+    doesNot: "Does not listen on the LAN. Off by default.",
+    touchesDisk: true,
+    usesNetwork: false,
+    networkNote: "Loopback only. The token is saved in api.json in the app data folder.",
+  },
+  sunoFilter: {
+    label: "Suno",
+    does: "Shows Suno cloud tracks in the songs table.",
+    doesNot: "Does not download files until you confirm a download.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  hiddenFilter: {
+    label: "Hidden",
+    does: "Shows tracks hidden in TuneCraft. Search hidden:true also finds them.",
+    doesNot: "Does not hide or delete anything on suno.com.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  allSongs: {
+    label: "All songs",
+    does: "Clears the Suno and Hidden filters.",
+    doesNot: "Does not unhide tracks.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  newPlaylist: {
+    label: "New playlist",
+    does: "Creates an empty manual playlist.",
+    doesNot: "Does not copy music files.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  newSmart: {
+    label: "New smart playlist",
+    does: "Creates a playlist from saved rules (AND/OR, sort, limit).",
+    doesNot: "Does not copy music files.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  newFolder: {
+    label: "New folder",
+    does: "Creates a playlist folder. Playlists can be dragged into it.",
+    doesNot: "Does not create a folder on disk.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  importM3u: {
+    label: "Import M3U/M3U8",
+    does: "Imports a playlist file as a new manual playlist, matching tracks already in the library.",
+    doesNot: "Does not add missing files to the library and does not write music files.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  columnBrowser: {
+    label: "Column browser",
+    does: "Filters by Genre, Artist, and Album. Selections compose with search and sort.",
+    doesNot: "Does not change tags.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  importItunes: {
+    label: "Import Apple library",
+    does: "Previews ratings, play counts, and playlists from an Apple Music Library.xml, then writes after you confirm.",
+    doesNot: "Does not change music files. Built-in and smart iTunes playlists are skipped.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  onlineCovers: {
+    label: "Online covers",
+    does: "Looks up missing album art on MusicBrainz and the Cover Art Archive, about one request per second.",
+    doesNot: "Does not write covers into music files. Local art always wins. Off by default.",
+    touchesDisk: true,
+    usesNetwork: true,
+    networkNote: "Sends album and artist names. Images stay in the app data folder.",
+  },
+  findCover: {
+    label: "Find cover online",
+    does: "Searches MusicBrainz for this album and lets you pick a Cover Art Archive image.",
+    doesNot: "Does not embed the cover in the files. Needs Online covers on.",
+    touchesDisk: true,
+    usesNetwork: true,
+  },
+  editTags: {
+    label: "Edit tags",
+    does: "Plans title, artist, album, year, track, disc, genre, comment, and JPEG/PNG cover changes.",
+    doesNot: "Does not write until you preview and confirm. Undo restores the journaled tags.",
+    touchesDisk: true,
+    usesNetwork: false,
+  },
+  hide: {
+    label: "Hide / Unhide",
+    does: "Hides or unhides the selection in TuneCraft only. Shortcut: H.",
+    doesNot: "Does not change suno.com and does not delete files.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  playNext: {
+    label: "Play next",
+    does: "Inserts the selection immediately after the current track.",
+    doesNot: "Does not change playlists.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  addQueue: {
+    label: "Add to queue",
+    does: "Appends the selection to the play queue.",
+    doesNot: "Does not change playlists.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  columns: {
+    label: "Columns",
+    does: "Chooses which song-table columns are visible.",
+    doesNot: "Does not change tags.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  exportPlaylist: {
+    label: "Export M3U8",
+    does: "Writes an M3U8 playlist to a place you pick.",
+    doesNot: "Does not write inside the music library folder.",
+    touchesDisk: true,
+    usesNetwork: false,
+  },
+  ffmpeg: {
+    label: "Extra formats (FFmpeg)",
+    does: "Downloads a checksum-verified FFmpeg, or uses one you already have, so WMA and similar files can play.",
+    doesNot: "Does not bundle FFmpeg with TuneCraft. DRM-protected WMA still cannot play.",
+    touchesDisk: true,
+    usesNetwork: true,
+  },
+  replaygain: {
+    label: "ReplayGain",
+    does: "Evens loudness from tags already in the files: Off, Track, or Album, plus a pre-amp.",
+    doesNot: "Does not write ReplayGain tags.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  restoreSession: {
+    label: "Restore session",
+    does: "Restores the window, last view, and paused queue on the next launch.",
+    doesNot: "Does not start playback on its own.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  forgetMissing: {
+    label: "Forget missing files",
+    does: "Drops ratings and counts for files that have been missing for the chosen number of days.",
+    doesNot: "Cannot be undone. Music files are not deleted. Playlist rows stay and show as missing.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  allowLocal: {
+    label: "Allow local control",
+    does: "Starts the HTTP API on 127.0.0.1 (default port 7766) and writes api.json.",
+    doesNot: "Does not open the API to other computers.",
+    touchesDisk: true,
+    usesNetwork: false,
+  },
+  queueClear: {
+    label: "Clear queue",
+    does: "Drops everything after the current track.",
+    doesNot: "Does not stop the current track.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+  alwaysOnTop: {
+    label: "Always on top",
+    does: "Keeps the mini-player above other windows.",
+    doesNot: "Does not change playback.",
+    touchesDisk: false,
+    usesNetwork: false,
+  },
+} as const satisfies Record<string, HelpCopy>;
+
+export type HelpId = keyof typeof HELP;
+
+export function hoverText(copy: HelpCopy): string {
+  return `${copy.does} ${copy.doesNot} Touches disk: ${copy.touchesDisk ? "Yes" : "No"}. Network: ${copy.usesNetwork ? "Yes" : "No"}.${copy.networkNote ? " " + copy.networkNote : ""}`;
+}
+
+export function helpOf(id: HelpId): HelpCopy {
+  return HELP[id];
+}

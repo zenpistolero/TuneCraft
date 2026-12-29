@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Stars } from "./Stars";
 import type { PlayerStatus, PlaylistInfo, SortKey, Source, Track } from "./types";
+import { HelpTip, helpTitle } from "./HelpTip";
 
 type Kind = "text" | "num" | "time" | "date" | "size" | "stars" | "heart" | "custom";
 interface Col {
@@ -343,7 +344,7 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
       <div className="tablebar">
         <span className="count">{count} songs</span>
         <details className="chooser">
-          <summary>Columns</summary>
+          <summary title={helpTitle("columns")}>Columns</summary>
           <div className="menu">
             {COLS.map((c) => (
               <label key={c.key}>
@@ -353,30 +354,37 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
             ))}
           </div>
         </details>
+        <HelpTip id="columns" />
         <button
           disabled={!onEditTags || picked.size === 0}
+          title={helpTitle("editTags")}
           onClick={() => onEditTags && onEditTags(pickedTracks())}
         >
           Edit Tags…
         </button>
+        <HelpTip id="editTags" />
         <button
           type="button"
           disabled={picked.size === 0}
+          title={helpTitle("playNext")}
           onClick={() => onPlayNext?.(pickedTracks().map((t) => t.path))}
         >
           Play next
         </button>
+        <HelpTip id="playNext" />
         <button
           type="button"
           disabled={picked.size === 0}
+          title={helpTitle("addQueue")}
           onClick={() => onAddQueue?.(pickedTracks().map((t) => t.path))}
         >
           Add to queue
         </button>
+        <HelpTip id="addQueue" />
         <button
           type="button"
           disabled={picked.size === 0}
-          title="Hide in TuneCraft only (H). Does not change suno.com."
+          title={helpTitle("hide")}
           onClick={() => {
             const rows = pickedTracks();
             Promise.all(rows.map((t) => invoke("set_hidden", { path: t.path, hidden: !t.hidden })))
@@ -389,6 +397,7 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
         >
           Hide / Unhide
         </button>
+        <HelpTip id="hide" />
         <select
           value=""
           disabled={picked.size === 0 || manual.length === 0}
@@ -430,7 +439,12 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
         {shown.map((c) => {
           const i = sortable ? sorts.findIndex((s) => s.key === c.key) : -1;
           return (
-            <div key={c.key} className={"cell" + (sortable ? " sortable" : "")} onClick={(e) => sortBy(c.key, e.shiftKey)}>
+            <div
+              key={c.key}
+              className={"cell" + (sortable ? " sortable" : "")}
+              title={c.label + (sortable ? ". Click to sort; Shift-click to add a sort column." : "")}
+              onClick={(e) => sortBy(c.key, e.shiftKey)}
+            >
               {c.label}
               {i >= 0 && (sorts[i].desc ? " ▼" : " ▲") + (sorts.length > 1 ? i + 1 : "")}
             </div>
