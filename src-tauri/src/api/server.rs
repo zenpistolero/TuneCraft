@@ -1018,4 +1018,25 @@ mod tests {
         assert_eq!(code, 200, "{q}");
         std::fs::remove_dir_all(music).ok();
     }
+
+    #[test]
+    fn suno_status_capabilities_and_refused_generate() {
+        let h = fixture("suno");
+        let (code, st) = call(&h, "GET", "/v1/suno/status", "");
+        assert_eq!(code, 200, "{st}");
+        assert_eq!(st["connected"], false);
+        let (code, caps) = call(&h, "GET", "/v1/suno/capabilities", "");
+        assert_eq!(code, 200, "{caps}");
+        assert!(
+            caps["comingSoon"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "generate")
+        );
+        let (code, refused) = call(&h, "POST", "/v1/suno/generate", "{}");
+        assert_eq!(code, 400, "{refused}");
+        let (code, hidden) = call(&h, "POST", "/v1/suno/hide", r#"{"path":"/nope.mp3"}"#);
+        assert_eq!(code, 200, "{hidden}");
+    }
 }

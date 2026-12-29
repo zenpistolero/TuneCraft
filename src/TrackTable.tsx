@@ -81,9 +81,10 @@ export interface TableProps {
   onEditTags?: (tracks: Track[]) => void;
   onPlayNext?: (paths: string[]) => void;
   onAddQueue?: (paths: string[]) => void;
+  onSelect?: (track: Track | null) => void;
 }
 
-export function TrackTable({ base, reloadTick, status, playlists, manualId, onAdd, onChanged, onError, offlineRoots = [], onEditTags, onPlayNext, onAddQueue }: TableProps) {
+export function TrackTable({ base, reloadTick, status, playlists, manualId, onAdd, onChanged, onError, offlineRoots = [], onEditTags, onPlayNext, onAddQueue, onSelect }: TableProps) {
   const [columns, setColumns] = useState<string[]>(() =>
     load("tc.columns", DEFAULT_COLUMNS, (v) => Array.isArray(v) && v.length > 0 && v.every((k) => colKeys.has(k))),
   );
@@ -220,6 +221,7 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
     setPicked(new Set([index]));
     setSelected(selected === index && picked.size === 1 ? null : index);
     if (selected === index && picked.size === 1) setPicked(new Set());
+    onSelect?.(rowAt(index) ?? null);
   };
   const removeSelected = () => {
     if (manualId === null || sel?.position == null) return;
@@ -323,6 +325,10 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
         );
       }
       default:
+        if (c.key === "title" && t) {
+          const mark = t.source === "suno" ? (t.downloaded ? "⬇ " : "☁ ") : "";
+          return mark + (v ?? "");
+        }
         return v ?? "";
     }
   };
@@ -366,6 +372,22 @@ export function TrackTable({ base, reloadTick, status, playlists, manualId, onAd
           onClick={() => onAddQueue?.(pickedTracks().map((t) => t.path))}
         >
           Add to queue
+        </button>
+        <button
+          type="button"
+          disabled={picked.size === 0}
+          title="Hide in TuneCraft only (H). Does not change suno.com."
+          onClick={() => {
+            const rows = pickedTracks();
+            Promise.all(rows.map((t) => invoke("set_hidden", { path: t.path, hidden: !t.hidden })))
+              .then(() => {
+                reload();
+                onChanged();
+              })
+              .catch(onError);
+          }}
+        >
+          Hide / Unhide
         </button>
         <select
           value=""

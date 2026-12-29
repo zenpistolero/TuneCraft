@@ -29,6 +29,12 @@ pub enum Source {
         artists: Vec<String>,
         #[serde(default)]
         albums: Vec<String>,
+        #[serde(default)]
+        show_hidden: bool,
+        #[serde(default)]
+        hidden_only: bool,
+        #[serde(default)]
+        source: String,
     },
     /// One album, in disc and track order.
     Album { album_artist: String, album: String },
@@ -61,12 +67,18 @@ impl Db {
                 genres,
                 artists,
                 albums,
+                show_hidden,
+                hidden_only,
+                source,
             } => {
                 let (from, args) = library_from(&BrowserFilter {
                     search: search.clone(),
                     genres: genres.clone(),
                     artists: artists.clone(),
                     albums: albums.clone(),
+                    show_hidden: *show_hidden,
+                    hidden_only: *hidden_only,
+                    source: source.clone(),
                 });
                 SourceSql {
                     from,
@@ -79,7 +91,8 @@ impl Db {
             Source::Album { album_artist, album } => SourceSql {
                 from: format!(
                     "FROM tracks t LEFT JOIN user_data u ON u.path = t.path
-                     WHERE {ALBUM_KEY} = ?1 COLLATE NOCASE AND t.album = ?2 COLLATE NOCASE"
+                     WHERE {ALBUM_KEY} = ?1 COLLATE NOCASE AND t.album = ?2 COLLATE NOCASE
+                       AND COALESCE(u.hidden, 0) = 0"
                 ),
                 order: "ORDER BY COALESCE(t.disc_no, 1), COALESCE(t.track_no, 9999), t.path COLLATE NOCASE".into(),
                 args: vec![Value::Text(album_artist.clone()), Value::Text(album.clone())],
@@ -166,6 +179,9 @@ mod tests {
                 genres: vec![],
                 artists: vec![],
                 albums: vec![],
+                show_hidden: false,
+                hidden_only: false,
+                source: String::new(),
             }
         );
         let album: Source =

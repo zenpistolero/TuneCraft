@@ -160,6 +160,12 @@ Conventions common to ArtCraft projects (checked against `storytold/artcraft`) t
 - **Tag writeback:** write ratings, favorites and other user data back to file tags (opt-in, through the plan, preview and undo flow). See Library organization levels above. Until then everything the user sets lives in the database only.
 - Plugin and theme API (sandboxed), Subsonic/Navidrome client, remote-control web UI, local sonic-similarity radio, word-synced lyrics, classical-music views, podcasts, internet radio, device sync
 
+## Open for contributors
+Future or community-contributed work. The maintainer is not planning to build these items and welcomes anyone who wants to.
+
+### Suno Connect Part 2: credit-spending actions
+Remix (cover in a new style or voice), Extend from a chosen point, Regenerate (same lyrics and prompt, fresh takes), Get Stems, and Mashup. Each shows its credit cost and asks for confirmation first, and new takes land in the library for audition.
+
 ## Non-goals (for now)
 iPhone sync, streaming-service playback and DRM (Digital Rights Management), video, a store.
 

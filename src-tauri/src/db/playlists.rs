@@ -128,6 +128,8 @@ fn field_info(name: &str) -> Option<(&'static str, Kind)> {
         "play_count" => ("COALESCE(u.play_count, 0)", Num),
         "skip_count" => ("COALESCE(u.skip_count, 0)", Num),
         "favorite" => ("COALESCE(u.favorite, 0)", Bool),
+        "hidden" => ("COALESCE(u.hidden, 0)", Bool),
+        "source" => ("COALESCE(t.source, 'local')", Text),
         "last_played" => ("u.last_played", Date),
         "date_added" => ("u.date_added", Date),
         "mtime" => ("t.mtime", Date),
@@ -594,7 +596,8 @@ impl Db {
         Ok(match self.playlist_rules(id)? {
             None => SourceSql {
                 from: "FROM playlist_items p JOIN tracks t ON t.path = p.path
-                       LEFT JOIN user_data u ON u.path = t.path WHERE p.playlist_id = ?1"
+                       LEFT JOIN user_data u ON u.path = t.path
+                       WHERE p.playlist_id = ?1 AND COALESCE(u.hidden, 0) = 0"
                     .into(),
                 order: "ORDER BY p.position".into(),
                 args: vec![Sql::Integer(id)],
@@ -602,10 +605,16 @@ impl Db {
                 cap: None,
             },
             Some(rules) => {
+                let mentions_hidden = rules.rules.iter().any(|r| r.field == "hidden");
                 let (cond, args) = rules_sql(&rules, now_ms())?;
+                let hidden = if mentions_hidden {
+                    ""
+                } else {
+                    " AND COALESCE(u.hidden, 0) = 0"
+                };
                 SourceSql {
                     from: format!(
-                        "FROM tracks t LEFT JOIN user_data u ON u.path = t.path WHERE {cond}"
+                        "FROM tracks t LEFT JOIN user_data u ON u.path = t.path WHERE ({cond}){hidden}"
                     ),
                     order: order_by(&rules.sorts),
                     args,
@@ -1038,6 +1047,9 @@ mod tests {
                     genres: vec![],
                     artists: vec![],
                     albums: vec![],
+                    show_hidden: false,
+                    hidden_only: false,
+                    source: String::new(),
                 },
                 0,
             )

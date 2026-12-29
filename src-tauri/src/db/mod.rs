@@ -25,6 +25,7 @@ mod playlists;
 mod problems;
 mod relink;
 mod source;
+mod suno;
 mod tags;
 
 pub use albums::{AlbumRow, ArtSource};
@@ -39,6 +40,7 @@ pub use playlists::{
 pub use problems::{ProblemSync, ScanProblem};
 pub use relink::{PendingHash, Relink, RelinkLogRow};
 pub use source::Source;
+pub use suno::{SunoClip, SunoMatchReview, cloud_path, id_from_path};
 pub use tags::TagBatchRow;
 
 /// Migration N (0-based) upgrades the schema from version N to N+1. Never edit one that has
@@ -300,6 +302,84 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         restored_at INTEGER
     );
     CREATE INDEX quarantine_items_open ON quarantine_items (restored_at, quarantined_at DESC);",
+    "-- Suno cloud library: every generation is a streamable track. Hidden is user data, separate
+    -- from rating (0 = unrated). Local ratings, hidden, play counts and custom fields survive re-syncs.
+    ALTER TABLE tracks ADD COLUMN source TEXT NOT NULL DEFAULT 'local';
+    ALTER TABLE tracks ADD COLUMN suno_id TEXT;
+    CREATE UNIQUE INDEX tracks_suno_id ON tracks (suno_id) WHERE suno_id IS NOT NULL;
+    ALTER TABLE user_data ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE suno_clips (
+        id TEXT PRIMARY KEY,
+        title TEXT,
+        created_at TEXT,
+        duration REAL,
+        model TEXT,
+        style TEXT,
+        negative_style TEXT,
+        controls_json TEXT,
+        vocal_gender TEXT,
+        lyrics TEXT,
+        aligned_lyrics_json TEXT,
+        cover_image_url TEXT,
+        cover_image_large_url TEXT,
+        song_url TEXT,
+        cover_audio_id TEXT,
+        extend_audio_id TEXT,
+        mashup_clip_ids TEXT,
+        reference_audio_ids TEXT,
+        play_count INTEGER,
+        like_count INTEGER,
+        comment_count INTEGER,
+        workspace_id TEXT,
+        workspace_name TEXT,
+        status TEXT,
+        handle TEXT,
+        owned INTEGER NOT NULL DEFAULT 1,
+        local_path TEXT,
+        last_synced_at INTEGER,
+        visibility TEXT,
+        clip_type TEXT,
+        description TEXT,
+        error TEXT,
+        liked INTEGER,
+        art_file TEXT
+    );
+    CREATE TABLE suno_membership (
+        clip_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        container_id TEXT NOT NULL,
+        container_name TEXT NOT NULL DEFAULT '',
+        position INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (clip_id, kind, container_id)
+    );
+    CREATE TABLE suno_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    CREATE TABLE suno_download_plans (
+        id TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        plan_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('planned', 'applied', 'undone', 'partial')),
+        applied_at INTEGER,
+        undone_at INTEGER
+    );
+    CREATE TABLE suno_download_ops (
+        id INTEGER PRIMARY KEY,
+        plan_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        clip_id TEXT NOT NULL,
+        dest_path TEXT NOT NULL,
+        sidecar_path TEXT,
+        format TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'planned',
+        error TEXT,
+        file_hash TEXT,
+        UNIQUE (plan_id, seq)
+    );
+    ALTER TABLE playlists ADD COLUMN suno_kind TEXT;
+    ALTER TABLE playlists ADD COLUMN suno_id TEXT;
+    ALTER TABLE playlists ADD COLUMN readonly INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// One track as read from a file (what the scanner stores).
@@ -377,6 +457,13 @@ pub struct TrackRow {
     pub date_added: Option<i64>,
     /// Position in the playlist (playlist lists only).
     pub position: Option<i64>,
+    /// `local` or `suno` (extensible).
+    pub source: String,
+    /// Hidden tracks stay out of normal views; rating 0 is still unrated.
+    pub hidden: bool,
+    pub suno_id: Option<String>,
+    /// True when a Suno track has a downloaded local file.
+    pub downloaded: bool,
 }
 
 /// One column of a (possibly multi-column) sort.
@@ -391,7 +478,11 @@ const COLS: &str = "t.id, t.path, t.title, t.artist, t.album_artist, t.album, t.
     t.comment, t.grouping, t.year, t.track_no, t.disc_no, t.bpm, t.duration_ms, t.bitrate,
     t.sample_rate, t.bit_depth, t.channels, t.codec, t.size, t.mtime, t.has_art, u.rating,
     COALESCE(u.favorite, 0), COALESCE(u.play_count, 0), COALESCE(u.skip_count, 0), u.last_played,
-    u.custom1, u.custom2, u.custom3, u.custom4, u.date_added";
+    u.custom1, u.custom2, u.custom3, u.custom4, u.date_added,
+    COALESCE(t.source, 'local'), COALESCE(u.hidden, 0), t.suno_id,
+    CASE WHEN t.source = 'suno' AND EXISTS (
+        SELECT 1 FROM suno_clips c WHERE c.id = t.suno_id AND c.local_path IS NOT NULL AND c.local_path != ''
+    ) THEN 1 ELSE 0 END";
 
 pub struct Db {
     conn: Connection,
@@ -443,11 +534,14 @@ impl Db {
         Ok(Self { conn })
     }
 
-    /// Path -> (mtime, size) for every stored track, used to skip unchanged files.
+    /// Path -> (mtime, size) for every stored local file, used to skip unchanged files.
+    /// Cloud Suno rows (`suno://…`) are not files and are left out so a folder scan cannot drop them.
     pub fn known_files(&self) -> Result<HashMap<String, (i64, i64)>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT path, mtime, size FROM tracks")
+            .prepare(
+                "SELECT path, mtime, size FROM tracks WHERE COALESCE(source, 'local') = 'local'",
+            )
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))
@@ -563,9 +657,13 @@ impl Db {
     }
 
     /// Empties the file index so the next scan rebuilds it. User data is kept.
+    /// Suno cloud rows stay: they are not rebuilt from disk.
     pub fn rebuild_index(&mut self) -> Result<(), String> {
         self.conn
-            .execute("DELETE FROM tracks", [])
+            .execute(
+                "DELETE FROM tracks WHERE COALESCE(source, 'local') = 'local'",
+                [],
+            )
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
@@ -780,7 +878,19 @@ fn row_to_track(r: &Row) -> rusqlite::Result<TrackRow> {
         custom3: r.get(30)?,
         custom4: r.get(31)?,
         date_added: r.get(32)?,
-        position: r.get::<_, Option<i64>>(33).ok().flatten(),
+        position: if r.as_ref().column_count() > 37 {
+            r.get::<_, Option<i64>>(37).ok().flatten()
+        } else {
+            None
+        },
+        source: r
+            .get::<_, Option<String>>(33)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "local".into()),
+        hidden: r.get::<_, i64>(34).unwrap_or(0) != 0,
+        suno_id: r.get::<_, Option<String>>(35).ok().flatten(),
+        downloaded: r.get::<_, i64>(36).unwrap_or(0) != 0,
     })
 }
 
@@ -800,18 +910,8 @@ pub fn fts_query(search: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.join(" "))
 }
 
-fn from_clause(search: &str) -> (&'static str, Vec<String>) {
-    match fts_query(search) {
-        Some(q) => (
-            "FROM tracks t LEFT JOIN user_data u ON u.path = t.path
-             JOIN tracks_fts ON tracks_fts.rowid = t.id WHERE tracks_fts MATCH ?1",
-            vec![q],
-        ),
-        None => (
-            "FROM tracks t LEFT JOIN user_data u ON u.path = t.path",
-            vec![],
-        ),
-    }
+fn from_clause(search: &str) -> (String, Vec<String>) {
+    crate::db::browser::library_from_search(search)
 }
 
 /// SQL for a sortable column; unknown keys are ignored (the key comes from the UI).

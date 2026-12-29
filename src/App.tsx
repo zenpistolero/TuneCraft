@@ -13,6 +13,7 @@ import { TagEditor } from "./TagEditor";
 import { TrackTable } from "./TrackTable";
 import { FfmpegPrompt } from "./FfmpegPrompt";
 import { SettingsDialog } from "./SettingsDialog";
+import { SunoPanel } from "./SunoPanel";
 import { Problems } from "./Problems";
 import { IngestPanel } from "./Ingest";
 import { Audit } from "./Audit";
@@ -93,6 +94,9 @@ function App() {
   const [showProblems, setShowProblems] = useState(false);
   const [showIngest, setShowIngest] = useState(false);
   const [showAudit, setShowAudit] = useState(false);
+  const [libraryFilter, setLibraryFilter] = useState<"all" | "suno" | "hidden">("all");
+  const [sunoTrack, setSunoTrack] = useState<Track | null>(null);
+  const [selectedTrack, setSelectedTrack] = useState<Track | null>(null);
   const [ingestNote, setIngestNote] = useState<string | null>(null);
   const [editingTags, setEditingTags] = useState<Track[] | null>(null);
   const [problemCount, setProblemCount] = useState(0);
@@ -211,6 +215,12 @@ function App() {
         run("set_repeat", { mode: order[(order.indexOf(cur) + 1) % 3] });
       } else if (e.key === "q" || e.key === "Q") {
         setQueueOpen((v) => !v);
+      } else if ((e.key === "h" || e.key === "H") && selectedTrack) {
+        invoke("set_hidden", { path: selectedTrack.path, hidden: !selectedTrack.hidden })
+          .then(() => setReloadTick((t) => t + 1))
+          .catch(fail);
+      } else if ((e.key === "i" || e.key === "I") && selectedTrack?.source === "suno") {
+        setSunoTrack(selectedTrack);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -471,7 +481,17 @@ function App() {
       ? { kind: "album", albumArtist: view.albumArtist, album: view.album }
       : view.kind === "playlist"
         ? { kind: "playlist", id: view.id }
-        : { kind: "library", search, sorts: [], genres: browser.genres, artists: browser.artists, albums: browser.albums };
+        : {
+            kind: "library",
+            search,
+            sorts: [],
+            genres: browser.genres,
+            artists: browser.artists,
+            albums: browser.albums,
+            source: libraryFilter === "suno" ? "suno" : "",
+            hiddenOnly: libraryFilter === "hidden",
+            showHidden: libraryFilter === "hidden",
+          };
   const tableKey =
     view.kind === "songs"
       ? "songs"
@@ -663,6 +683,15 @@ function App() {
             <button type="button" onClick={() => setShowAgent(true)} title="Let scripts and AI agents control TuneCraft">
               Agent control
             </button>
+            <button type="button" className={libraryFilter === "suno" ? "active" : ""} onClick={() => { setLibraryFilter("suno"); goto({ kind: "songs" }); }} title="Suno cloud tracks">
+              Suno
+            </button>
+            <button type="button" className={libraryFilter === "hidden" ? "active" : ""} onClick={() => { setLibraryFilter("hidden"); goto({ kind: "songs" }); }} title="Hidden tracks (TuneCraft only; suno.com is unchanged)">
+              Hidden
+            </button>
+            <button type="button" className={libraryFilter === "all" ? "active" : ""} onClick={() => setLibraryFilter("all")}>
+              All songs
+            </button>
           </div>
           <div className="sidehead">
             <span>Playlists</span>
@@ -821,6 +850,7 @@ function App() {
           )}
 
           {(view.kind === "songs" || view.kind === "album" || (view.kind === "playlist" && current)) && (
+            <>
             <TrackTable
               offlineRoots={offlineRoots.map((r) => r.path)}
               key={tableKey + ":" + sessionTick}
@@ -835,7 +865,12 @@ function App() {
               onEditTags={setEditingTags}
               onPlayNext={(paths) => run("queue_play_next", { paths })}
               onAddQueue={(paths) => run("queue_add", { paths })}
+              onSelect={setSelectedTrack}
             />
+            {sunoTrack && (
+              <SunoPanel track={sunoTrack} status={status} onClose={() => setSunoTrack(null)} onError={fail} onChanged={() => setReloadTick((t) => t + 1)} />
+            )}
+            </>
           )}
         </section>
         {queueOpen && (
