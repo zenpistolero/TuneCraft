@@ -18,6 +18,7 @@
 //! - [session]: window, view and paused-queue restore
 //! - [tags]: tag and cover-art writing with plan + undo
 //! - [ingest]: catalog, forensic audit, and safe organize / rename / quarantine
+//! - [fingerprint]: acoustic fingerprints, AcoustID / MusicBrainz lookup, review and write-back
 //! - [suno]: Suno cloud library, streaming, lyrics and optional download
 
 mod api;
@@ -27,6 +28,7 @@ pub mod audio;
 pub mod coverart;
 pub mod db;
 pub mod ffmpeg;
+pub mod fingerprint;
 pub mod hash;
 pub mod import;
 pub mod ingest;
@@ -38,6 +40,8 @@ pub mod settings;
 pub mod stats;
 pub mod suno;
 pub mod tags;
+#[cfg(test)]
+pub(crate) mod testhttp;
 pub mod watch;
 
 use std::path::{Path, PathBuf};
@@ -95,6 +99,8 @@ pub(crate) struct App {
     pub(crate) ingest: Arc<ingest::IngestState>,
     /// Suno cloud library sync and credentials.
     pub(crate) suno: Arc<suno::SunoState>,
+    /// Acoustic fingerprint and lookup job.
+    pub(crate) fingerprint: Arc<fingerprint::FingerprintState>,
 }
 
 /// Lets the API server reach the app state from its own threads.
@@ -139,6 +145,7 @@ impl App {
             session: Mutex::new(session),
             ingest: Arc::new(ingest::IngestState::new()),
             suno: Arc::new(suno::SunoState::new()),
+            fingerprint: Arc::new(fingerprint::FingerprintState::new()),
         }
     }
 
@@ -542,6 +549,177 @@ impl App {
         confirm: bool,
     ) -> Result<db::QuarantineRow, String> {
         ingest::organize::restore_quarantine(&mut self.db()?, id, confirm)
+    }
+
+    pub(crate) fn fingerprint_status(&self) -> fingerprint::FpStatus {
+        self.fingerprint.snapshot()
+    }
+
+    pub(crate) fn fingerprint_run(&self, body: &Value) -> Result<Value, String> {
+        let req: fingerprint::RunRequest = serde_json::from_value(body.clone()).unwrap_or_default();
+        if req.lookup && !fingerprint::auth::load(&self.data_dir).connected() {
+            return Err("set an AcoustID application API key in Settings first".into());
+        }
+        fingerprint::start_job(Arc::clone(&self.fingerprint), self.data_dir.clone(), req)?;
+        Ok(json!({ "ok": true, "started": true, "touches_disk": false }))
+    }
+
+    pub(crate) fn fingerprint_cancel(&self) -> Value {
+        fingerprint::cancel_job(&self.fingerprint);
+        json!({ "ok": true, "cancelling": true })
+    }
+
+    pub(crate) fn fingerprint_results(&self) -> Result<Value, String> {
+        fingerprint::results_json(&self.db()?)
+    }
+
+    pub(crate) fn fingerprint_lookup(&self, body: &Value) -> Result<Value, String> {
+        let mut body = body.clone();
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("lookup".into(), json!(true));
+        } else {
+            body = json!({ "lookup": true });
+        }
+        self.fingerprint_run(&body)
+    }
+
+    pub(crate) fn fingerprint_review_list(&self) -> Result<Value, String> {
+        Ok(json!({ "items": self.db()?.list_review(None)? }))
+    }
+
+    pub(crate) fn fingerprint_review_accept(&self, body: &Value) -> Result<Value, String> {
+        let db = self.db()?;
+        if let Some(th) = body.get("threshold").and_then(Value::as_f64) {
+            let n = db.accept_review_above(th)?;
+            return Ok(json!({ "ok": true, "accepted": n }));
+        }
+        let ids: Vec<i64> = body
+            .get("ids")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .or_else(|| body.get("id").and_then(Value::as_i64).map(|id| vec![id]))
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return Err("give review id, ids, or threshold".into());
+        }
+        for id in &ids {
+            db.set_review_status(*id, "accepted")?;
+        }
+        Ok(json!({ "ok": true, "accepted": ids.len() }))
+    }
+
+    pub(crate) fn fingerprint_review_reject(&self, body: &Value) -> Result<Value, String> {
+        let db = self.db()?;
+        let ids: Vec<i64> = body
+            .get("ids")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .or_else(|| body.get("id").and_then(Value::as_i64).map(|id| vec![id]))
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return Err("give review id or ids".into());
+        }
+        for id in &ids {
+            db.set_review_status(*id, "rejected")?;
+        }
+        Ok(json!({ "ok": true, "rejected": ids.len() }))
+    }
+
+    pub(crate) fn fingerprint_plan(&self, body: &Value) -> Result<Value, String> {
+        let req: fingerprint::WritebackRequest =
+            serde_json::from_value(body.clone()).unwrap_or(fingerprint::WritebackRequest {
+                target: "db".into(),
+                paths: Vec::new(),
+            });
+        fingerprint::plan_writeback(&self.db()?, &req)
+    }
+
+    pub(crate) fn fingerprint_apply(&self, body: &Value) -> Result<Value, String> {
+        let id = body
+            .get("planId")
+            .or_else(|| body.get("plan_id"))
+            .and_then(Value::as_str)
+            .ok_or("planId is required")?;
+        let confirm = body
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        fingerprint::apply_writeback(&mut self.db()?, id, confirm)
+    }
+
+    pub(crate) fn fingerprint_undo(&self, body: &Value) -> Result<Value, String> {
+        let id = body
+            .get("planId")
+            .or_else(|| body.get("plan_id"))
+            .and_then(Value::as_str)
+            .ok_or("planId is required")?;
+        fingerprint::undo_writeback(&mut self.db()?, id)
+    }
+
+    pub(crate) fn fingerprint_art_plan(&self, body: &Value) -> Result<Value, String> {
+        let path = body
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("path is required")?;
+        let mb = fingerprint::musicbrainz::MbClient::new(
+            self.fingerprint
+                .mb_base
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_else(|_| fingerprint::musicbrainz::MB_BASE.into()),
+            self.fingerprint
+                .caa_base
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_else(|_| fingerprint::musicbrainz::CAA_BASE.into()),
+        );
+        let plan = fingerprint::art::plan_upgrade(&self.db()?, &mb, &self.data_dir, path)?;
+        serde_json::to_value(plan).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn fingerprint_art_apply(&self, body: &Value) -> Result<Value, String> {
+        let id = body
+            .get("planId")
+            .or_else(|| body.get("plan_id"))
+            .and_then(Value::as_str)
+            .ok_or("planId is required")?;
+        let confirm = body
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let result = tags::apply(&mut self.db()?, id, confirm)?;
+        serde_json::to_value(result).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn acoustid_status(&self) -> Value {
+        fingerprint::auth::status_json(&self.data_dir)
+    }
+
+    pub(crate) fn acoustid_connect(
+        &self,
+        client_key: &str,
+        user_key: &str,
+    ) -> Result<Value, String> {
+        fingerprint::auth::connect(&self.data_dir, client_key, user_key)?;
+        Ok(self.acoustid_status())
+    }
+
+    pub(crate) fn acoustid_disconnect(&self) -> Result<Value, String> {
+        fingerprint::auth::clear(&self.data_dir)?;
+        Ok(self.acoustid_status())
+    }
+
+    pub(crate) fn fingerprint_quarantine_plan(&self, body: &Value) -> Result<Value, String> {
+        let root = body
+            .get("quarantineRoot")
+            .or_else(|| body.get("quarantine_root"))
+            .and_then(Value::as_str)
+            .ok_or("quarantineRoot is required")?;
+        let plan = fingerprint::plan_quarantine_extras(
+            &self.db()?,
+            &self.data_dir,
+            root,
+            &self.library_folders(),
+        )?;
+        serde_json::to_value(plan).map_err(|e| e.to_string())
     }
 
     fn apply_stats(&self, events: Vec<StatEvent>) {
@@ -1135,6 +1313,95 @@ fn ingest_quarantine_restore(
     confirm: bool,
 ) -> Result<db::QuarantineRow, String> {
     app.quarantine_restore(id, confirm)
+}
+
+#[tauri::command]
+fn fingerprint_status(app: State<App>) -> fingerprint::FpStatus {
+    app.fingerprint_status()
+}
+
+#[tauri::command]
+fn fingerprint_run(app: State<App>, options: Value) -> Result<Value, String> {
+    app.fingerprint_run(&options)
+}
+
+#[tauri::command]
+fn fingerprint_cancel(app: State<App>) -> Value {
+    app.fingerprint_cancel()
+}
+
+#[tauri::command]
+fn fingerprint_results(app: State<App>) -> Result<Value, String> {
+    app.fingerprint_results()
+}
+
+#[tauri::command]
+fn fingerprint_lookup(app: State<App>, options: Value) -> Result<Value, String> {
+    app.fingerprint_lookup(&options)
+}
+
+#[tauri::command]
+fn fingerprint_review_list(app: State<App>) -> Result<Value, String> {
+    app.fingerprint_review_list()
+}
+
+#[tauri::command]
+fn fingerprint_review_accept(app: State<App>, options: Value) -> Result<Value, String> {
+    app.fingerprint_review_accept(&options)
+}
+
+#[tauri::command]
+fn fingerprint_review_reject(app: State<App>, options: Value) -> Result<Value, String> {
+    app.fingerprint_review_reject(&options)
+}
+
+#[tauri::command]
+fn fingerprint_plan(app: State<App>, options: Value) -> Result<Value, String> {
+    app.fingerprint_plan(&options)
+}
+
+#[tauri::command]
+fn fingerprint_apply(app: State<App>, options: Value) -> Result<Value, String> {
+    app.fingerprint_apply(&options)
+}
+
+#[tauri::command]
+fn fingerprint_undo(app: State<App>, options: Value) -> Result<Value, String> {
+    app.fingerprint_undo(&options)
+}
+
+#[tauri::command]
+fn fingerprint_art_plan(app: State<App>, options: Value) -> Result<Value, String> {
+    app.fingerprint_art_plan(&options)
+}
+
+#[tauri::command]
+fn fingerprint_art_apply(app: State<App>, options: Value) -> Result<Value, String> {
+    app.fingerprint_art_apply(&options)
+}
+
+#[tauri::command]
+fn fingerprint_quarantine_plan(app: State<App>, options: Value) -> Result<Value, String> {
+    app.fingerprint_quarantine_plan(&options)
+}
+
+#[tauri::command]
+fn acoustid_status(app: State<App>) -> Value {
+    app.acoustid_status()
+}
+
+#[tauri::command]
+fn acoustid_connect(
+    app: State<App>,
+    client_key: String,
+    user_key: Option<String>,
+) -> Result<Value, String> {
+    app.acoustid_connect(&client_key, user_key.as_deref().unwrap_or(""))
+}
+
+#[tauri::command]
+fn acoustid_disconnect(app: State<App>) -> Result<Value, String> {
+    app.acoustid_disconnect()
 }
 
 /// Writes a report the user chose a path for. Refuses a music-file extension.
@@ -2113,6 +2380,23 @@ pub fn run() {
             ingest_organize_undo,
             ingest_quarantine_list,
             ingest_quarantine_restore,
+            fingerprint_status,
+            fingerprint_run,
+            fingerprint_cancel,
+            fingerprint_results,
+            fingerprint_lookup,
+            fingerprint_review_list,
+            fingerprint_review_accept,
+            fingerprint_review_reject,
+            fingerprint_plan,
+            fingerprint_apply,
+            fingerprint_undo,
+            fingerprint_art_plan,
+            fingerprint_art_apply,
+            fingerprint_quarantine_plan,
+            acoustid_status,
+            acoustid_connect,
+            acoustid_disconnect,
             export_text_file,
             source_count,
             source_page,

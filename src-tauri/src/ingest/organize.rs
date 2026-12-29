@@ -49,6 +49,9 @@ pub struct OrganizeRequest {
     pub quarantine_duplicates: bool,
     #[serde(alias = "quarantine_unplayable")]
     pub quarantine_unplayable: bool,
+    /// Explicit files to move into quarantine (acoustic duplicate extras).
+    #[serde(default, alias = "quarantine_paths")]
+    pub quarantine_paths: Vec<String>,
 }
 
 impl Default for OrganizeRequest {
@@ -68,6 +71,7 @@ impl Default for OrganizeRequest {
             disc_prefix: true,
             quarantine_duplicates: false,
             quarantine_unplayable: false,
+            quarantine_paths: Vec::new(),
         }
     }
 }
@@ -124,7 +128,10 @@ impl OrganizeRequest {
     }
 
     pub fn touches_disk(&self) -> bool {
-        self.mode != "leave_in_place" || self.quarantine_duplicates || self.quarantine_unplayable
+        self.mode != "leave_in_place"
+            || self.quarantine_duplicates
+            || self.quarantine_unplayable
+            || !self.quarantine_paths.is_empty()
     }
 }
 
@@ -239,7 +246,11 @@ pub fn plan(
 ) -> Result<OrganizePlan, String> {
     let mut req = req.clone();
     req.normalize()?;
-    if req.mode == "leave_in_place" && !req.quarantine_duplicates && !req.quarantine_unplayable {
+    if req.mode == "leave_in_place"
+        && !req.quarantine_duplicates
+        && !req.quarantine_unplayable
+        && req.quarantine_paths.is_empty()
+    {
         let plan = OrganizePlan {
             id: new_id()?,
             created_at: now_ms(),
@@ -276,10 +287,27 @@ pub fn plan(
         .map(PathBuf::from);
 
     let mut quarantined: HashSet<String> = HashSet::new();
-    if req.quarantine_duplicates || req.quarantine_unplayable || req.mode == "quarantine" {
+    if req.quarantine_duplicates
+        || req.quarantine_unplayable
+        || req.mode == "quarantine"
+        || !req.quarantine_paths.is_empty()
+    {
         let qroot = quarantine_root
             .clone()
             .ok_or("quarantine needs a quarantine folder")?;
+        if !req.quarantine_paths.is_empty() {
+            plan_explicit_quarantine(
+                &tracks,
+                &req.quarantine_paths,
+                &qroot,
+                library_folders,
+                &mut ops,
+                &mut seq,
+                &mut taken,
+                &mut quarantined,
+                &mut warnings,
+            )?;
+        }
         if req.quarantine_duplicates || req.mode == "quarantine" {
             plan_duplicate_quarantine(
                 db,
@@ -475,6 +503,51 @@ fn relative_under(path: &Path, roots: &[String]) -> PathBuf {
 
 fn quarantine_dest(qroot: &Path, src: &Path, roots: &[String]) -> PathBuf {
     qroot.join(relative_under(src, roots))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_explicit_quarantine(
+    tracks: &[OrganizeTrack],
+    paths: &[String],
+    qroot: &Path,
+    roots: &[String],
+    ops: &mut Vec<PlanOp>,
+    seq: &mut i64,
+    taken: &mut HashSet<String>,
+    quarantined: &mut HashSet<String>,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    let want: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    for extra in tracks.iter().filter(|t| want.contains(t.path.as_str())) {
+        if quarantined.contains(&extra.path) {
+            continue;
+        }
+        let src = PathBuf::from(&extra.path);
+        let mut dst = quarantine_dest(qroot, &src, roots);
+        match template::resolve_collision(&dst, "append_number", taken) {
+            Collision::Use(p) => dst = p,
+            Collision::Skip(reason) => {
+                warnings.push(format!("{}: {reason}", extra.path));
+                continue;
+            }
+            Collision::Quarantine => {}
+        }
+        taken.insert(dst.to_string_lossy().into_owned());
+        quarantined.insert(extra.path.clone());
+        push_op(
+            ops,
+            seq,
+            "quarantine",
+            "quarantine",
+            Some(extra.path.clone()),
+            Some(dst.to_string_lossy().into_owned()),
+            None,
+            Some("acoustic duplicate extra (kept the best-quality copy)".into()),
+            None,
+            Some(extra.id),
+        );
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

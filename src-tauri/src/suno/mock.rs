@@ -1,11 +1,12 @@
 //! Tiny in-process HTTP stand-in for Suno. Tests never need a real key.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+
+use crate::testhttp::{read_request, write_response};
 
 pub struct MockSuno {
     pub base: String,
@@ -28,22 +29,15 @@ impl MockSuno {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let _ = stream.set_nonblocking(false);
-                        let mut buf = vec![0u8; 8192];
-                        let n = stream.read(&mut buf).unwrap_or(0);
-                        let req = String::from_utf8_lossy(&buf[..n]);
-                        let line = req.lines().next().unwrap_or("");
-                        let path = line.split_whitespace().nth(1).unwrap_or("/");
+                        let Some(req) = read_request(&mut stream) else {
+                            continue;
+                        };
                         {
                             let mut h = hits2.lock().unwrap();
-                            *h.entry(path.to_string()).or_insert(0) += 1;
+                            *h.entry(req.path.clone()).or_insert(0) += 1;
                         }
-                        let (status, body, ctype) = route(path, &hits2);
-                        let resp = format!(
-                            "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\nRetry-After: 0\r\n\r\n",
-                            body.len()
-                        );
-                        let _ = stream.write_all(resp.as_bytes());
-                        let _ = stream.write_all(&body);
+                        let (status, body, ctype) = route(&req.path, &hits2);
+                        write_response(&mut stream, status, ctype, &body);
                     }
                     Err(_) => thread::sleep(std::time::Duration::from_millis(10)),
                 }

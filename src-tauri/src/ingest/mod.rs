@@ -2,7 +2,8 @@
 //!
 //! A catalog pass reads music files only. Organize, rename, copy and quarantine are a
 //! separate plan → preview → confirm → undo flow; they never run as part of the default
-//! zero-touch pass. Tag write-back and acoustic fingerprinting stay coming soon.
+//! zero-touch pass. Tag write-back stays a separate confirmed flow. Acoustic fingerprinting
+//! is a separate local pass; network lookups are opt-in.
 
 pub mod fsops;
 pub mod integrity;
@@ -285,6 +286,21 @@ pub fn run_sync(
     }
     if options.import_library_xml {
         import_library_xml(db, roots)?;
+    }
+
+    if options.fingerprint {
+        set_phase(state, "fingerprint", 0, 0);
+        let fp_state = crate::fingerprint::FingerprintState::new();
+        let cancel = state.map(|s| &s.cancel).unwrap_or(&fp_state.cancel);
+        crate::fingerprint::run_fingerprint_parallel(db, &fp_state, cancel)?;
+        if options.fingerprint_lookup {
+            set_phase(state, "lookup", 0, 0);
+            let req = crate::fingerprint::RunRequest {
+                lookup: true,
+                ..crate::fingerprint::RunRequest::default()
+            };
+            crate::fingerprint::run_lookup(db, data_dir, &fp_state, &req, cancel)?;
+        }
     }
 
     let dups = db.duplicate_report()?;
@@ -681,12 +697,6 @@ mod tests {
 
     #[test]
     fn coming_soon_writers_are_refused() {
-        let opts = IngestOptions {
-            fingerprint: true,
-            ..IngestOptions::default()
-        };
-        let preview = plan(&opts, &["/music".into()]).unwrap();
-        assert_eq!(preview["ok"], false);
         let tags = IngestOptions {
             write_tags: true,
             ..IngestOptions::default()

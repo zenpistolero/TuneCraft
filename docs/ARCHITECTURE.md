@@ -22,6 +22,7 @@ Status: pre-alpha. The audio module works; modules marked *stub* contain only do
 │  db/       SQLite schema, migrations, FTS5, albums,                        │
 │            playlists, sources                        (working)             │
 │  tags/     read/write tags and cover art, plan+undo  (working)             │
+│  fingerprint/ Chromaprint, AcoustID, review          (working, lookup opt-in) │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 

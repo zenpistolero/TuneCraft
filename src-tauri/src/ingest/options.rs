@@ -1,6 +1,7 @@
 //! Ingest presets and options. A catalog pass is read-only on music files.
 //! Organize, rename, copy and quarantine are implemented as a separate confirmed plan.
-//! Tag write-back and fingerprinting stay coming soon and are refused.
+//! Tag write-back stays a separate confirmed flow. Fingerprinting is a local pass;
+//! AcoustID lookups are opt-in and refused until a key is set.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -54,6 +55,8 @@ pub struct IngestOptions {
     pub write_tags: bool,
     pub organize: bool,
     pub fingerprint: bool,
+    /// Opt-in AcoustID / MusicBrainz lookup after fingerprinting.
+    pub fingerprint_lookup: bool,
 }
 
 impl Default for IngestOptions {
@@ -84,6 +87,7 @@ impl Default for IngestOptions {
             write_tags: false,
             organize: false,
             fingerprint: false,
+            fingerprint_lookup: false,
         }
     }
 }
@@ -137,7 +141,7 @@ impl IngestOptions {
                 self.file_hash = true;
                 self.audio_hash = true;
             }
-            "fingerprint" => {
+            "fingerprint" | "identify" => {
                 self.preset = "fingerprint".into();
                 self.fingerprint = true;
             }
@@ -169,7 +173,7 @@ impl IngestOptions {
     }
 
     pub fn uses_network(&self) -> bool {
-        self.online_art || self.fingerprint
+        self.online_art || self.fingerprint_lookup
     }
 
     pub fn unimplemented_writers(&self) -> Vec<&'static str> {
@@ -182,9 +186,6 @@ impl IngestOptions {
         }
         if self.file_touch == "copy" {
             out.push("copy into a library folder (use ingest organize plan, then confirm)");
-        }
-        if self.fingerprint {
-            out.push("acoustic fingerprint");
         }
         out
     }
@@ -387,15 +388,15 @@ pub fn presets() -> Vec<Capability> {
         ),
         cap(
             "fingerprint",
-            "Fingerprint (coming soon)",
+            "Identify & verify my songs",
             "preset",
             json!(false),
-            "Future pass: acoustic fingerprints for re-encodes and metadata lookup.",
-            "Will identify recordings even when the audio was re-encoded. Not built yet.",
-            "Does nothing in this version.",
+            "Compute acoustic fingerprints locally, then optionally look them up on AcoustID.",
+            "Decodes each local file and stores a Chromaprint-compatible fingerprint in the database. Lookups send fingerprints, not audio, and only run when you opt in.",
+            "Does not write tags or rename files. Does not send audio. Suno cloud tracks with no local file are skipped.",
+            false,
             false,
             true,
-            false,
             None,
         ),
     ]
@@ -858,6 +859,84 @@ pub fn options() -> Vec<Capability> {
             false,
             true,
             s("Organize & Quarantine"),
+        ),
+        cap(
+            "fingerprint",
+            "Acoustic fingerprint (local)",
+            "checkbox",
+            json!(false),
+            "Compute a Chromaprint-compatible fingerprint and duration for each local file.",
+            "Reads audio, stores the fingerprint in the database, and skips unchanged files by size, mtime and hash.",
+            "Does not use the network. Does not write music files. Skips Suno cloud tracks with no local file.",
+            false,
+            false,
+            true,
+            s("Identify & Verify"),
+        ),
+        cap(
+            "fingerprint_lookup",
+            "AcoustID + MusicBrainz lookup (opt-in)",
+            "checkbox",
+            json!(false),
+            "Look up stored fingerprints on AcoustID and fetch MusicBrainz metadata.",
+            "Sends audio fingerprints, not audio, to acoustid.org. Needs your AcoustID key. Results stay in the database.",
+            "Does not write tags. Does not run unless you turn it on. Rate-limited and cached.",
+            false,
+            true,
+            true,
+            s("Identify & Verify"),
+        ),
+        cap(
+            "fingerprint_mismatch",
+            "Flag misnamed / mis-tagged files",
+            "checkbox",
+            json!(false),
+            "Compare tags and filenames against the best match above a confidence threshold.",
+            "Flags wrong title, artist or album, and swapped track numbers, with a reason.",
+            "Does not change files. Low-confidence matches are ignored.",
+            false,
+            false,
+            true,
+            s("Identify & Verify"),
+        ),
+        cap(
+            "acoustic_duplicates",
+            "Find acoustic duplicates",
+            "checkbox",
+            json!(false),
+            "Group the same recording across encodes or bitrates.",
+            "Uses AcoustID ids or fingerprint similarity. Distinct from bit-exact SHA-256 groups. Shows the best-quality copy.",
+            "Does not delete or quarantine until you preview and confirm.",
+            false,
+            false,
+            true,
+            s("Identify & Verify"),
+        ),
+        cap(
+            "fingerprint_review",
+            "Metadata review queue",
+            "checkbox",
+            json!(false),
+            "Queue proposed metadata changes with per-field accept or reject.",
+            "Applies conflict rules such as never overwrite non-empty fields. Output is database-only or a tag write-back plan.",
+            "Does not write tags until you preview, confirm, and can undo.",
+            false,
+            false,
+            true,
+            s("Identify & Verify"),
+        ),
+        cap(
+            "art_upgrade",
+            "Offer higher-resolution covers",
+            "checkbox",
+            json!(false),
+            "Find embedded or folder art below 500 px and offer a Cover Art Archive front cover.",
+            "Shows current and proposed art side by side. Applying uses the existing art-edit undo flow.",
+            "Does not replace art until you confirm. Needs a matched MusicBrainz release.",
+            true,
+            true,
+            true,
+            s("Identify & Verify"),
         ),
     ]
 }

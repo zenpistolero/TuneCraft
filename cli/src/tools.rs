@@ -492,6 +492,81 @@ pub fn definitions() -> Vec<Value> {
             obj(json!({}), &[]),
         ),
         tool(
+            "ingest_fingerprint_run",
+            "Compute Chromaprint-compatible fingerprints for local tracks. Optional lookup:true sends fingerprints (not audio) to AcoustID. Music files are not written.",
+            obj(
+                json!({"lookup": {"type": "boolean"}, "threshold": {"type": "number"}}),
+                &[],
+            ),
+        ),
+        tool(
+            "ingest_fingerprint_status",
+            "Progress of the fingerprint or lookup job.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "ingest_fingerprint_results",
+            "Stored fingerprints, AcoustID matches, mismatches, acoustic duplicate groups, review queue and art offers.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "ingest_fingerprint_lookup",
+            "Opt-in AcoustID and MusicBrainz lookup of stored fingerprints. Needs the user's AcoustID key. Cached; rate-limited.",
+            obj(json!({"threshold": {"type": "number"}}), &[]),
+        ),
+        tool(
+            "ingest_fingerprint_review_list",
+            "List proposed metadata changes waiting for review.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "ingest_fingerprint_review_accept",
+            "Accept one review row by id, or every pending row at or above threshold.",
+            obj(
+                json!({"id": {"type": "integer"}, "ids": {"type": "array", "items": {"type": "integer"}}, "threshold": {"type": "number"}}),
+                &[],
+            ),
+        ),
+        tool(
+            "ingest_fingerprint_review_reject",
+            "Reject one review row by id.",
+            obj(json!({"id": {"type": "integer"}}), &["id"]),
+        ),
+        tool(
+            "ingest_fingerprint_plan",
+            "Preview a write-back from accepted review rows. target is db (catalog only) or tags (file write plan).",
+            obj(
+                json!({"target": {"type": "string"}, "paths": {"type": "array", "items": {"type": "string"}}}),
+                &[],
+            ),
+        ),
+        tool(
+            "ingest_fingerprint_apply",
+            "Apply a fingerprint write-back plan. Tag writes need confirm:true and can be undone.",
+            obj(
+                json!({"planId": {"type": "string"}, "confirm": {"type": "boolean"}}),
+                &["planId"],
+            ),
+        ),
+        tool(
+            "ingest_fingerprint_undo",
+            "Undo an applied fingerprint write-back.",
+            obj(json!({"planId": {"type": "string"}}), &["planId"]),
+        ),
+        tool(
+            "ingest_fingerprint_art_plan",
+            "Preview replacing low-resolution art with a Cover Art Archive front cover. Does not write until apply.",
+            obj(json!({"path": {"type": "string"}}), &["path"]),
+        ),
+        tool(
+            "ingest_fingerprint_art_apply",
+            "Apply a previewed art upgrade. Requires planId and confirm:true. Undo uses the tag-edit journal.",
+            obj(
+                json!({"planId": {"type": "string"}, "confirm": {"type": "boolean"}}),
+                &["planId", "confirm"],
+            ),
+        ),
+        tool(
             "ingest_restore_quarantine",
             "Restore one quarantined file to its original path. Requires id and confirm:true. Never permanently deletes.",
             obj(
@@ -919,6 +994,34 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
             Some(json!({})),
         ),
         "ingest_list_quarantine" => ("GET", "/v1/ingest/quarantine".into(), None),
+        "ingest_fingerprint_run" => ("POST", "/v1/ingest/fingerprint/run".into(), body()),
+        "ingest_fingerprint_status" => ("GET", "/v1/ingest/fingerprint/status".into(), None),
+        "ingest_fingerprint_results" => ("GET", "/v1/ingest/fingerprint/results".into(), None),
+        "ingest_fingerprint_lookup" => ("POST", "/v1/ingest/fingerprint/lookup".into(), body()),
+        "ingest_fingerprint_review_list" => ("GET", "/v1/ingest/fingerprint/review".into(), None),
+        "ingest_fingerprint_review_accept" => (
+            "POST",
+            "/v1/ingest/fingerprint/review/accept".into(),
+            body(),
+        ),
+        "ingest_fingerprint_review_reject" => (
+            "POST",
+            "/v1/ingest/fingerprint/review/reject".into(),
+            body(),
+        ),
+        "ingest_fingerprint_plan" => ("POST", "/v1/ingest/fingerprint/plan".into(), body()),
+        "ingest_fingerprint_apply" => ("POST", "/v1/ingest/fingerprint/apply".into(), body()),
+        "ingest_fingerprint_undo" => ("POST", "/v1/ingest/fingerprint/undo".into(), body()),
+        "ingest_fingerprint_art_plan" => (
+            "POST",
+            "/v1/ingest/fingerprint/art-upgrade/plan".into(),
+            body(),
+        ),
+        "ingest_fingerprint_art_apply" => (
+            "POST",
+            "/v1/ingest/fingerprint/art-upgrade/apply".into(),
+            body(),
+        ),
         "suno_status" => ("GET", "/v1/suno/status".into(), None),
         "suno_capabilities" => ("GET", "/v1/suno/capabilities".into(), None),
         "suno_connect" => ("POST", "/v1/suno/connect".into(), body()),
@@ -1065,7 +1168,7 @@ mod tests {
             let name = d["name"].as_str().unwrap();
             assert_eq!(d["inputSchema"]["type"], "object", "{name}");
             assert!(!d["description"].as_str().unwrap().is_empty());
-            let mut args = json!({"id": 1, "track": "current", "stars": 3, "slot": 1, "value": "x", "favorite": true, "planId": "p", "confirm": true, "position": 0, "from": 0, "to": 1, "mode": "off", "on": true, "volume": 0.5, "folderId": 1, "parentId": 1});
+            let mut args = json!({"id": 1, "track": "current", "stars": 3, "slot": 1, "value": "x", "favorite": true, "planId": "p", "confirm": true, "position": 0, "from": 0, "to": 1, "mode": "off", "on": true, "volume": 0.5, "folderId": 1, "parentId": 1, "path": "/music/a.flac"});
             args["name"] = json!("n");
             assert!(plan(name, &args).is_ok(), "{name} has no plan");
         }

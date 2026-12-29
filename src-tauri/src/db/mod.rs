@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 mod agent;
 mod albums;
 mod browser;
+mod fingerprint;
 mod forensic;
 mod onlineart;
 mod organize;
@@ -30,6 +31,10 @@ mod tags;
 
 pub use albums::{AlbumRow, ArtSource};
 pub use browser::BrowserFilter;
+pub use fingerprint::{
+    AcoustidCacheRow, ArtOfferRow, FingerprintRow, FingerprintTarget, FpMatchRow, FpPlanRow,
+    ReviewRow,
+};
 pub use forensic::{DupFile, DupGroup, DuplicateReport, duplicates_csv, problems_csv};
 pub use onlineart::{JobAlbum, OnlineArt};
 pub use organize::{OrganizeOpRow, OrganizePlanRow, OrganizeTrack, QuarantineRow};
@@ -380,6 +385,76 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     ALTER TABLE playlists ADD COLUMN suno_kind TEXT;
     ALTER TABLE playlists ADD COLUMN suno_id TEXT;
     ALTER TABLE playlists ADD COLUMN readonly INTEGER NOT NULL DEFAULT 0;",
+    "-- Acoustic fingerprints (Chromaprint-compatible), AcoustID / MusicBrainz lookup cache,
+    -- mismatch flags, review queue and write-back plans. Lookups write only to this database
+    -- unless the user confirms a tag or art write-back.
+    CREATE TABLE fingerprints (
+        path TEXT PRIMARY KEY,
+        mtime INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        hash TEXT,
+        duration_ms INTEGER NOT NULL,
+        duration_sec INTEGER NOT NULL,
+        fingerprint TEXT NOT NULL,
+        raw BLOB NOT NULL,
+        computed_at INTEGER NOT NULL,
+        error TEXT
+    );
+    CREATE TABLE acoustid_cache (
+        cache_key TEXT PRIMARY KEY,
+        response_json TEXT NOT NULL,
+        fetched_at INTEGER NOT NULL
+    );
+    CREATE TABLE mb_cache (
+        kind TEXT NOT NULL,
+        mbid TEXT NOT NULL,
+        response_json TEXT NOT NULL,
+        fetched_at INTEGER NOT NULL,
+        PRIMARY KEY (kind, mbid)
+    );
+    CREATE TABLE fp_matches (
+        path TEXT PRIMARY KEY,
+        acoustid TEXT,
+        score REAL,
+        recording_mbid TEXT,
+        release_mbid TEXT,
+        candidates_json TEXT NOT NULL,
+        metadata_json TEXT,
+        mismatch_json TEXT,
+        looked_up_at INTEGER
+    );
+    CREATE TABLE fp_review (
+        id INTEGER PRIMARY KEY,
+        path TEXT NOT NULL,
+        field TEXT NOT NULL,
+        current_value TEXT,
+        proposed_value TEXT,
+        source TEXT,
+        confidence REAL,
+        reason TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        UNIQUE (path, field)
+    );
+    CREATE TABLE fp_plans (
+        id TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        plan_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('planned', 'applied', 'undone', 'partial')),
+        tag_plan_id TEXT,
+        batch_id TEXT,
+        applied_at INTEGER,
+        undone_at INTEGER
+    );
+    CREATE TABLE fp_art_offers (
+        path TEXT PRIMARY KEY,
+        width INTEGER,
+        height INTEGER,
+        release_mbid TEXT,
+        available INTEGER NOT NULL DEFAULT 0,
+        preview_path TEXT,
+        status TEXT NOT NULL DEFAULT 'pending'
+    );",
 ];
 
 /// One track as read from a file (what the scanner stores).
@@ -511,6 +586,12 @@ impl Db {
     /// A throwaway in-memory database (tests).
     pub fn open_memory() -> Result<Self, String> {
         Self::migrate(Connection::open_in_memory().map_err(|e| e.to_string())?)
+    }
+
+    /// Run a statement in tests. Never used on a user library.
+    #[cfg(test)]
+    pub fn exec_for_test(&self, sql: &str) -> Result<(), String> {
+        self.conn.execute_batch(sql).map_err(|e| e.to_string())
     }
 
     fn migrate(conn: Connection) -> Result<Self, String> {

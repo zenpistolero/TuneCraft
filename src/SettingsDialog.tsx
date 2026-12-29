@@ -8,7 +8,7 @@ import { applyTheme, normalizeTheme, type Theme } from "./theme";
 
 /** The Settings window. It will grow more tabs (see ROADMAP.md). */
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const [tab, setTab] = useState<"formats" | "library" | "playback" | "appearance" | "suno">("formats");
+  const [tab, setTab] = useState<"formats" | "library" | "playback" | "appearance" | "suno" | "acoustid">("formats");
   const { status, progress, error, setError, refresh, install } = useFfmpeg();
   const act = (cmd: string, args?: Record<string, unknown>) =>
     invoke(cmd, args).then(() => setError(null)).catch((e) => setError(String(e))).finally(refresh);
@@ -41,6 +41,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <button className={"tab" + (tab === "suno" ? " active" : "")} onClick={() => setTab("suno")}>
             Suno
           </button>
+          <button className={"tab" + (tab === "acoustid" ? " active" : "")} onClick={() => setTab("acoustid")}>
+            AcoustID
+          </button>
         </div>
         {tab === "library" ? (
           <LibraryTab />
@@ -50,6 +53,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <AppearanceTab />
         ) : tab === "suno" ? (
           <SunoTab />
+        ) : tab === "acoustid" ? (
+          <AcoustidTab />
         ) : (
         <section>
           <h3>Extra formats (FFmpeg)</h3>
@@ -471,6 +476,86 @@ function SunoTab() {
           usesNetwork={false}
         />
       </label>
+      {error && <p className="error">{error}</p>}
+    </section>
+  );
+}
+
+function AcoustidTab() {
+  const [status, setStatus] = useState<{ connected?: boolean; hasUserKey?: boolean } | null>(null);
+  const [clientKey, setClientKey] = useState("");
+  const [userKey, setUserKey] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const refresh = () =>
+    invoke<{ connected?: boolean; hasUserKey?: boolean }>("acoustid_status")
+      .then(setStatus)
+      .catch((e) => setError(String(e)));
+  useEffect(() => {
+    refresh();
+  }, []);
+  return (
+    <section>
+      <h3>AcoustID</h3>
+      <p className="muted">
+        Fingerprint lookups need your own AcoustID application API key. Get one at{" "}
+        <a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer">
+          acoustid.org/new-application
+        </a>
+        . From 2027, lookups also need a user key from{" "}
+        <a href="https://acoustid.org/api-key" target="_blank" rel="noreferrer">
+          acoustid.org/api-key
+        </a>
+        . Keys are stored locally like Suno credentials and are never logged.
+      </p>
+      <p>
+        Status: <strong>{status?.connected ? "key saved" : "no key"}</strong>
+        {status?.hasUserKey ? " · user key saved" : ""}
+      </p>
+      <label className="opt-row">
+        Application API key
+        <input type="password" value={clientKey} onChange={(e) => setClientKey(e.target.value)} autoComplete="off" />
+        <HelpTip
+          label="AcoustID application key"
+          does="Identifies TuneCraft to acoustid.org. Stored in the app data folder, not the music folder."
+          doesNot="Never written into the repo. Never logged. Lookups send fingerprints, not audio."
+          touchesDisk={true}
+          usesNetwork={true}
+        />
+      </label>
+      <label className="opt-row">
+        User API key (optional until 2027)
+        <input type="password" value={userKey} onChange={(e) => setUserKey(e.target.value)} autoComplete="off" />
+        <HelpTip
+          label="AcoustID user key"
+          does="Attributes lookups to your AcoustID account. Required for lookups from 1 January 2027."
+          doesNot="Does not submit fingerprints. Never logged."
+          touchesDisk={true}
+          usesNetwork={true}
+        />
+      </label>
+      <div className="ff-buttons">
+        <button
+          type="button"
+          onClick={() =>
+            invoke("acoustid_connect", { clientKey, userKey })
+              .then(() => {
+                setClientKey("");
+                setUserKey("");
+                setError(null);
+                return refresh();
+              })
+              .catch((e) => setError(String(e)))
+          }
+        >
+          Save key
+        </button>
+        <button
+          type="button"
+          onClick={() => invoke("acoustid_disconnect").then(refresh).catch((e) => setError(String(e)))}
+        >
+          Remove key
+        </button>
+      </div>
       {error && <p className="error">{error}</p>}
     </section>
   );

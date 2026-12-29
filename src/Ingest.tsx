@@ -47,6 +47,8 @@ export interface IngestOpts {
   flag_drm: boolean;
   flag_unsupported: boolean;
   export_reports: boolean;
+  fingerprint: boolean;
+  fingerprint_lookup: boolean;
 }
 
 interface OrganizeOpts {
@@ -129,6 +131,8 @@ const DEFAULTS: IngestOpts = {
   flag_drm: true,
   flag_unsupported: true,
   export_reports: false,
+  fingerprint: false,
+  fingerprint_lookup: false,
 };
 
 const ORG_DEFAULTS: OrganizeOpts = {
@@ -179,6 +183,8 @@ function applyPreset(id: string): { opts: IngestOpts; org: OrganizeOpts } {
     org.mode = "quarantine";
     org.quarantineDuplicates = true;
     org.quarantineUnplayable = true;
+  } else if (id === "fingerprint") {
+    next.fingerprint = true;
   }
   return { opts: next, org };
 }
@@ -275,6 +281,14 @@ export function IngestPanel({
   const [result, setResult] = useState<string | null>(null);
   const [history, setHistory] = useState<PlanRow[]>([]);
   const [quarantine, setQuarantine] = useState<QuarantineItem[]>([]);
+  const [fpResults, setFpResults] = useState<Record<string, unknown> | null>(null);
+  const [fpReview, setFpReview] = useState<Array<Record<string, unknown>>>([]);
+  const [fpPlan, setFpPlan] = useState<Record<string, unknown> | null>(null);
+  const [rules, setRules] = useState({
+    neverOverwrite: false,
+    artistAlbumOnly: false,
+    keepTitleCase: true,
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -378,8 +392,33 @@ export function IngestPanel({
     invoke("ingest_run", { options: opts })
       .then(() => {
         onStarted();
-        onClose();
+        if (!opts.fingerprint) onClose();
+        else refreshFingerprint();
       })
+      .catch(fail)
+      .finally(() => setBusy(false));
+  };
+
+  const refreshFingerprint = () => {
+    invoke<Record<string, unknown>>("fingerprint_results").then(setFpResults).catch(() => undefined);
+    invoke<{ items: Array<Record<string, unknown>> }>("fingerprint_review_list")
+      .then((r) => setFpReview(r.items ?? []))
+      .catch(() => undefined);
+  };
+
+  const runLookup = () => {
+    setBusy(true);
+    invoke("fingerprint_lookup", {
+      options: {
+        lookup: true,
+        rules: {
+          neverOverwriteNonempty: rules.neverOverwrite,
+          preferMbArtistAlbumOnly: rules.artistAlbumOnly,
+          keepTitleCapitalization: rules.keepTitleCase,
+        },
+      },
+    })
+      .then(() => refreshFingerprint())
       .catch(fail)
       .finally(() => setBusy(false));
   };
@@ -424,6 +463,7 @@ export function IngestPanel({
     "Metadata & Art",
     "Integrity & Deduplication",
     "Organize & Quarantine",
+    "Identify & Verify",
   ];
 
   const visibleOps = (orgPlan?.ops ?? []).filter((op) => {
@@ -567,6 +607,13 @@ export function IngestPanel({
                             checked={Boolean(org[key])}
                             onChange={(e) => setO({ [key]: e.target.checked } as Partial<OrganizeOpts>)}
                           />
+                          {o.label} <Tip cap={o} />
+                        </label>
+                      );
+                    }
+                    if (section === "Identify & Verify" && !(o.id in opts)) {
+                      return (
+                        <label key={o.id} className="opt-row" title={o.does + " " + o.does_not}>
                           {o.label} <Tip cap={o} />
                         </label>
                       );
@@ -837,6 +884,204 @@ export function IngestPanel({
                 </button>
               </div>
             ))}
+          </div>
+        )}
+
+        {(opts.fingerprint || opts.preset === "fingerprint") && (
+          <div className="organize-box">
+            <h4>Identify & verify</h4>
+            <p className="muted">
+              Fingerprints stay on this computer. AcoustID lookup is opt-in and sends fingerprints, not audio.
+            </p>
+            <label className="opt-row">
+              <input
+                type="checkbox"
+                checked={opts.fingerprint_lookup}
+                onChange={(e) => set({ fingerprint_lookup: e.target.checked })}
+              />
+              Look up AcoustID after fingerprinting
+              {byId.get("fingerprint_lookup") && <Tip cap={byId.get("fingerprint_lookup")!} />}
+            </label>
+            <label className="opt-row">
+              <input
+                type="checkbox"
+                checked={rules.neverOverwrite}
+                onChange={(e) => setRules((r) => ({ ...r, neverOverwrite: e.target.checked }))}
+              />
+              Never overwrite non-empty fields
+              <HelpTip
+                label="Never overwrite non-empty fields"
+                does="Leaves a field alone when the file already has a value."
+                doesNot="Does not write tags by itself."
+                touchesDisk={false}
+                usesNetwork={false}
+              />
+            </label>
+            <label className="opt-row">
+              <input
+                type="checkbox"
+                checked={rules.artistAlbumOnly}
+                onChange={(e) => setRules((r) => ({ ...r, artistAlbumOnly: e.target.checked }))}
+              />
+              Prefer MusicBrainz for artist / album only
+              <HelpTip
+                label="Artist / album only"
+                does="Only proposes artist and album changes from MusicBrainz."
+                doesNot="Does not change title, track or disc numbers."
+                touchesDisk={false}
+                usesNetwork={false}
+              />
+            </label>
+            <label className="opt-row">
+              <input
+                type="checkbox"
+                checked={rules.keepTitleCase}
+                onChange={(e) => setRules((r) => ({ ...r, keepTitleCase: e.target.checked }))}
+              />
+              Keep my title capitalization
+              <HelpTip
+                label="Keep title capitalization"
+                does="If titles match ignoring case, keeps your spelling."
+                doesNot="Does not invent a new title."
+                touchesDisk={false}
+                usesNetwork={false}
+              />
+            </label>
+            <div className="ff-buttons">
+              <button type="button" onClick={runLookup} disabled={busy}>
+                Look up AcoustID
+              </button>
+              <button type="button" onClick={refreshFingerprint} disabled={busy}>
+                Refresh results
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  invoke("fingerprint_review_accept", { options: { threshold: 0.9 } })
+                    .then(refreshFingerprint)
+                    .catch(fail)
+                }
+              >
+                Accept all ≥ 0.90
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  invoke<Record<string, unknown>>("fingerprint_plan", { options: { target: "db" } })
+                    .then(setFpPlan)
+                    .catch(fail)
+                }
+              >
+                Preview DB write-back
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  invoke<Record<string, unknown>>("fingerprint_plan", { options: { target: "tags" } })
+                    .then(setFpPlan)
+                    .catch(fail)
+                }
+              >
+                Preview tag write-back
+              </button>
+            </div>
+            {fpResults && (
+              <p className="muted">
+                Fingerprints: {String(fpResults.fingerprints ?? 0)}. Mismatches: {String(fpResults.mismatches ?? 0)}.
+                Acoustic duplicate groups: {Array.isArray(fpResults.acousticDuplicates) ? fpResults.acousticDuplicates.length : 0}.
+              </p>
+            )}
+            {Array.isArray(fpResults?.acousticDuplicates) &&
+              (fpResults!.acousticDuplicates as Array<Record<string, unknown>>).map((g) => (
+                <div key={String(g.key)} className="opt-row">
+                  <span>
+                    Keep {String(g.keep)}; extras {(g.extras as string[] | undefined)?.length ?? 0}
+                  </span>
+                </div>
+              ))}
+            {fpReview.map((row) => (
+              <div key={String(row.id)} className="opt-row">
+                <span>
+                  {String(row.path)} · {String(row.field)}: {String(row.currentValue ?? "")} → {String(row.proposedValue ?? "")}{" "}
+                  ({String(row.status)})
+                </span>
+                {row.status === "pending" && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        invoke("fingerprint_review_accept", { options: { id: row.id } })
+                          .then(refreshFingerprint)
+                          .catch(fail)
+                      }
+                    >
+                      Accept
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        invoke("fingerprint_review_reject", { options: { id: row.id } })
+                          .then(refreshFingerprint)
+                          .catch(fail)
+                      }
+                    >
+                      Reject
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+            {Array.isArray(fpResults?.artOffers) &&
+              (fpResults!.artOffers as Array<Record<string, unknown>>).map((o) => (
+                <div key={String(o.path)} className="opt-row">
+                  <span>
+                    Low-res art {String(o.width ?? "?")}×{String(o.height ?? "?")} · {String(o.path)}
+                  </span>
+                  {Boolean(o.available) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        invoke<Record<string, unknown>>("fingerprint_art_plan", { options: { path: o.path } })
+                          .then(setFpPlan)
+                          .catch(fail)
+                      }
+                    >
+                      Preview upgrade
+                    </button>
+                  )}
+                </div>
+              ))}
+            {fpPlan && (
+              <div>
+                <p>Write-back preview {String(fpPlan.id ?? fpPlan.planId ?? "").toString().slice(0, 8)}. Nothing written yet.</p>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    const tagPlan = fpPlan.tagPlan as { id?: string } | undefined;
+                    const id = String(fpPlan.id ?? tagPlan?.id ?? "");
+                    const art = Boolean(tagPlan && !fpPlan.target);
+                    const cmd = art ? "fingerprint_art_apply" : "fingerprint_apply";
+                    invoke(cmd, { options: { planId: art ? tagPlan?.id : id, confirm: true } })
+                      .then(() => {
+                        setResult("Write-back applied.");
+                        refreshFingerprint();
+                      })
+                      .catch(fail);
+                  }}
+                >
+                  Confirm & Apply
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    invoke("fingerprint_undo", { options: { planId: fpPlan.id } }).then(() => setResult("Undone.")).catch(fail)
+                  }
+                >
+                  Undo
+                </button>
+              </div>
+            )}
           </div>
         )}
 

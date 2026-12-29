@@ -107,12 +107,19 @@ impl SunoClient {
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .and_then(|s| s.parse::<u64>().ok());
-                    let text = resp
+                    let text = match resp
                         .into_body()
                         .with_config()
                         .limit(16 * 1024 * 1024)
                         .read_to_string()
-                        .unwrap_or_default();
+                    {
+                        Ok(t) => t,
+                        Err(e) => {
+                            last = format!("Suno truncated body: {e}");
+                            thread::sleep(Duration::from_millis(200 * (attempt as u64 + 1)));
+                            continue;
+                        }
+                    };
                     if status == 429 || status >= 500 {
                         last = format!("Suno HTTP {status}");
                         let wait = retry_after.unwrap_or(1u64 << attempt.min(4));
@@ -140,10 +147,18 @@ impl SunoClient {
                         return Err(msg);
                     }
                     if text.trim().is_empty() {
-                        return Ok(Value::Null);
+                        last = "Suno returned an empty body".into();
+                        thread::sleep(Duration::from_millis(200 * (attempt as u64 + 1)));
+                        continue;
                     }
-                    return serde_json::from_str(&text)
-                        .map_err(|e| format!("Suno returned invalid JSON: {e}"));
+                    match serde_json::from_str(&text) {
+                        Ok(v) => return Ok(v),
+                        Err(e) if e.is_eof() => {
+                            last = format!("Suno returned truncated JSON: {e}");
+                            thread::sleep(Duration::from_millis(200 * (attempt as u64 + 1)));
+                        }
+                        Err(e) => return Err(format!("Suno returned invalid JSON: {e}")),
+                    }
                 }
                 Err(e) => {
                     last = format!("Suno request failed: {e}");

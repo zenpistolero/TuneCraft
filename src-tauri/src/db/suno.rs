@@ -616,7 +616,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 13);
+        assert!(v >= 13, "schema {v} should include the Suno migration");
         db.conn
             .query_row("SELECT COUNT(*) FROM suno_clips", [], |r| {
                 r.get::<_, i64>(0)
