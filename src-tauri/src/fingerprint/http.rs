@@ -88,17 +88,28 @@ fn request(
                     .get("retry-after")
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.trim().parse::<u64>().ok());
-                let text = response
+                let text = match response
                     .into_body()
                     .with_config()
                     .limit(8 * 1024 * 1024)
                     .read_to_string()
-                    .unwrap_or_default();
-                match status {
-                    200 => {
-                        return serde_json::from_str(&text)
-                            .map_err(|e| format!("bad JSON from {url}: {e}"));
+                {
+                    Ok(t) => t,
+                    Err(e) => {
+                        last = format!("truncated body from {url}: {e}");
+                        limiter.hold_until(Instant::now() + backoff(attempt, retry_after));
+                        continue;
                     }
+                };
+                match status {
+                    200 => match parse_json_body(&text) {
+                        Ok(v) => return Ok(v),
+                        Err(JsonBody::Transient(msg)) => {
+                            last = format!("{msg} from {url}");
+                            limiter.hold_until(Instant::now() + backoff(attempt, retry_after));
+                        }
+                        Err(JsonBody::Fatal(msg)) => return Err(msg),
+                    },
                     404 => return Ok(Value::Null),
                     429 | 500 | 502 | 503 | 504 => {
                         last = format!("HTTP {status}");
@@ -133,15 +144,22 @@ pub fn get_bytes(
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.trim().parse::<u64>().ok());
                 match status {
-                    200 => {
-                        return response
-                            .into_body()
-                            .with_config()
-                            .limit(16 * 1024 * 1024)
-                            .read_to_vec()
-                            .map(Some)
-                            .map_err(|e| e.to_string());
-                    }
+                    200 => match response
+                        .into_body()
+                        .with_config()
+                        .limit(16 * 1024 * 1024)
+                        .read_to_vec()
+                    {
+                        Ok(bytes) if bytes.is_empty() => {
+                            last = format!("empty body from {url}");
+                            limiter.hold_until(Instant::now() + backoff(attempt, retry_after));
+                        }
+                        Ok(bytes) => return Ok(Some(bytes)),
+                        Err(e) => {
+                            last = format!("truncated body from {url}: {e}");
+                            limiter.hold_until(Instant::now() + backoff(attempt, retry_after));
+                        }
+                    },
                     404 => return Ok(None),
                     429 | 500 | 502 | 503 | 504 => {
                         last = format!("HTTP {status}");
@@ -157,6 +175,22 @@ pub fn get_bytes(
         }
     }
     Err(format!("{last} (gave up after {MAX_ATTEMPTS} tries)"))
+}
+
+enum JsonBody {
+    Transient(String),
+    Fatal(String),
+}
+
+fn parse_json_body(text: &str) -> Result<Value, JsonBody> {
+    if text.trim().is_empty() {
+        return Err(JsonBody::Transient("empty body".into()));
+    }
+    match serde_json::from_str(text) {
+        Ok(v) => Ok(v),
+        Err(e) if e.is_eof() => Err(JsonBody::Transient(format!("truncated JSON: {e}"))),
+        Err(e) => Err(JsonBody::Fatal(format!("bad JSON: {e}"))),
+    }
 }
 
 pub fn form_encode(pairs: &[(&str, &str)]) -> String {

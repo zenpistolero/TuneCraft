@@ -40,6 +40,8 @@ pub mod settings;
 pub mod stats;
 pub mod suno;
 pub mod tags;
+#[cfg(test)]
+pub(crate) mod testhttp;
 pub mod watch;
 
 use std::path::{Path, PathBuf};

@@ -801,6 +801,44 @@ mod tests {
     }
 
     #[test]
+    fn empty_json_body_is_retried() {
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let n = std::sync::Arc::new(AtomicU32::new(0));
+        let n2 = n.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = crate::testhttp::read_request(&mut stream);
+                let hit = n2.fetch_add(1, Ordering::SeqCst);
+                if hit == 0 {
+                    crate::testhttp::write_response(&mut stream, 200, "application/json", b"");
+                } else {
+                    crate::testhttp::write_response(
+                        &mut stream,
+                        200,
+                        "application/json",
+                        br#"{"status":"ok","results":[]}"#,
+                    );
+                }
+            }
+        });
+        let dir = temp("empty");
+        let db = Db::open(&dir.join("library.db")).unwrap();
+        let creds = Credentials {
+            client_key: "k".into(),
+            user_key: String::new(),
+        };
+        let client = AcoustidClient::new(format!("http://127.0.0.1:{port}"));
+        let v = client.lookup(&db, &creds, "fp", 8).unwrap();
+        assert_eq!(v["status"], "ok");
+        assert!(n.load(Ordering::SeqCst) >= 2);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn writeback_db_and_tags_round_trip() {
         let dir = temp("wb");
         let wav = dir.join("song.wav");
