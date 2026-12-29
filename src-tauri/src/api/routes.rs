@@ -174,6 +174,36 @@ fn route(app: &App, req: &Req) -> R {
         ("POST", ["tags", "apply"]) => tags_apply(app, b),
         ("POST", ["tags", "undo"]) => tags_undo(app, b),
         ("GET", ["tags", "history"]) => tags_history(app, q),
+        ("GET", ["suno"]) | ("GET", ["suno", "status"]) => {
+            let db = app.db()?;
+            Ok(crate::suno::status_json(&app.data_dir, &db, &app.suno))
+        }
+        ("GET", ["suno", "capabilities"]) => Ok(crate::suno::capabilities()),
+        ("POST", ["suno", "connect"]) => suno_connect(app, b),
+        ("POST", ["suno", "disconnect"]) => {
+            crate::suno::disconnect(&app.data_dir)?;
+            ok()
+        }
+        ("POST", ["suno", "sync"]) => suno_sync(app, b),
+        ("GET", ["suno", "clips"]) => suno_list(app, q),
+        ("GET", ["suno", "clips", id]) => {
+            let db = app.db()?;
+            crate::suno::clip_json(&db, id).map_err(|e| err(404, e))
+        }
+        ("GET", ["suno", "clips", id, "lyrics"]) => suno_lyrics(app, id),
+        ("POST", ["suno", "download", "plan"]) => suno_download_plan(app, b),
+        ("POST", ["suno", "download", "apply"]) => suno_download_apply(app, b),
+        ("POST", ["suno", "download", "undo"]) => suno_download_undo(app, b),
+        ("POST", ["suno", "hide"]) => suno_hide(app, b, true),
+        ("POST", ["suno", "unhide"]) => suno_hide(app, b, false),
+        ("POST", ["suno", "generate"])
+        | ("POST", ["suno", "cover"])
+        | ("POST", ["suno", "extend"])
+        | ("POST", ["suno", "stems"])
+        | ("POST", ["suno", "mashup"]) => Err(err(
+            400,
+            crate::suno::refuse_spend(rest.get(1).copied().unwrap_or("generate")).unwrap_err(),
+        )),
         _ => Err(err(
             404,
             format!("no such endpoint: {} {}", req.method, req.path),
@@ -300,6 +330,9 @@ pub fn selector_paths(db: &Db, b: &Value) -> Result<Vec<String>, ApiErr> {
                 genres: vec![],
                 artists: vec![],
                 albums: vec![],
+                show_hidden: false,
+                hidden_only: false,
+                source: String::new(),
             }
         } else if let Some(album) = b.get("album") {
             let (artist, name) = match album {
@@ -387,7 +420,7 @@ fn play(app: &App, b: &Value) -> R {
     guard_hdmi(app, b)?;
     app.note_user_skip();
     let n = paths.len();
-    let list: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    let list = crate::suno::resolve_paths(&db, &app.data_dir, &app.suno, paths)?;
     eng(app, |e| e.play(list, 0.0))?;
     Ok(json!({ "ok": true, "queued": n, "first": first }))
 }
@@ -605,6 +638,9 @@ fn search(app: &App, q: &HashMap<String, String>) -> R {
         genres: split_filter(q.get("genre")),
         artists: split_filter(q.get("artist")),
         albums: split_filter(q.get("album")),
+        show_hidden: q.get("showHidden").is_some_and(|v| v == "1" || v == "true"),
+        hidden_only: q.get("hidden").is_some_and(|v| v == "1" || v == "true"),
+        source: q.get("source").cloned().unwrap_or_default(),
     };
     let db = app.db()?;
     Ok(json!({
@@ -1080,5 +1116,119 @@ fn select_device(app: &App, b: &Value) -> R {
         }
     }
     app.set_device(name)?;
+    ok()
+}
+
+fn suno_connect(app: &App, b: &Value) -> R {
+    if let Some(token) = b.get("token").and_then(Value::as_str) {
+        let kind = b.get("kind").and_then(Value::as_str).unwrap_or("");
+        crate::suno::connect_token(&app.data_dir, token, kind)?;
+        let db = app.db()?;
+        return Ok(crate::suno::status_json(&app.data_dir, &db, &app.suno));
+    }
+    if b.get("oauth").and_then(Value::as_bool).unwrap_or(false) {
+        let (url, _state, _port) = crate::suno::auth::start_oauth(&app.data_dir)?;
+        return Ok(json!({ "authorizeUrl": url }));
+    }
+    if b.get("finishOauth")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        crate::suno::auth::finish_oauth(&app.data_dir)?;
+        let db = app.db()?;
+        return Ok(crate::suno::status_json(&app.data_dir, &db, &app.suno));
+    }
+    Err(err(400, "send token, oauth:true, or finishOauth:true"))
+}
+
+fn suno_sync(app: &App, b: &Value) -> R {
+    let liked = b
+        .get("includeLiked")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            app.settings
+                .lock()
+                .ok()
+                .map(|s| s.suno_include_liked)
+                .unwrap_or(false)
+        });
+    let status = crate::suno::run_sync(&app.data_dir, &app.suno, liked)?;
+    serde_json::to_value(status).map_err(|e| err(500, e.to_string()))
+}
+
+fn suno_list(app: &App, q: &HashMap<String, String>) -> R {
+    let db = app.db()?;
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(50)
+        .clamp(1, 200);
+    let offset = q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let clips = db.suno_clips(limit, offset)?;
+    Ok(json!({ "clips": clips, "total": db.suno_clip_count()? }))
+}
+
+fn suno_lyrics(app: &App, id: &str) -> R {
+    let db = app.db()?;
+    let client = crate::suno::client_for(&app.data_dir, &app.suno)?;
+    crate::suno::lyrics_json(&db, &client, id).map_err(|e| err(400, e))
+}
+
+fn suno_download_plan(app: &App, b: &Value) -> R {
+    let db = app.db()?;
+    let req: crate::suno::download::DownloadRequest =
+        serde_json::from_value(b.clone()).map_err(|e| err(400, e.to_string()))?;
+    let plan = crate::suno::download::plan(&db, &req)?;
+    serde_json::to_value(plan).map_err(|e| err(500, e.to_string()))
+}
+
+fn suno_download_apply(app: &App, b: &Value) -> R {
+    let plan_id = b
+        .get("planId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| err(400, "planId is required"))?;
+    let confirm = b.get("confirm").and_then(Value::as_bool).unwrap_or(false);
+    let credit = b
+        .get("confirmCredit")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let artist = app
+        .settings
+        .lock()
+        .ok()
+        .and_then(|s| s.suno_artist_name.clone());
+    let client = crate::suno::client_for(&app.data_dir, &app.suno)?;
+    let mut db = app.db()?;
+    let plan = crate::suno::download::apply(
+        &mut db,
+        &client,
+        plan_id,
+        confirm,
+        credit,
+        artist.as_deref(),
+    )?;
+    serde_json::to_value(plan).map_err(|e| err(500, e.to_string()))
+}
+
+fn suno_download_undo(app: &App, b: &Value) -> R {
+    let plan_id = b
+        .get("planId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| err(400, "planId is required"))?;
+    let mut db = app.db()?;
+    crate::suno::download::undo(&mut db, plan_id)?;
+    ok()
+}
+
+fn suno_hide(app: &App, b: &Value, hidden: bool) -> R {
+    let db = app.db()?;
+    let path = if let Some(id) = b.get("id").and_then(Value::as_str) {
+        crate::db::cloud_path(id)
+    } else if let Some(p) = b.get("path").and_then(Value::as_str) {
+        p.to_string()
+    } else {
+        return Err(err(400, "id or path is required"));
+    };
+    db.set_hidden_path(&path, hidden)?;
     ok()
 }

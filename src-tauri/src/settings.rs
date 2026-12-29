@@ -51,6 +51,18 @@ pub struct Settings {
     /// Restore the window, view and paused queue on the next launch. On by default.
     #[serde(default = "default_true")]
     pub restore_session: bool,
+    /// Minutes between automatic Suno syncs. 0 means only on start or when asked.
+    pub suno_sync_interval_min: u32,
+    /// Also import songs the user liked by other creators (marked not-owned).
+    pub suno_include_liked: bool,
+    /// Folder for optional Suno downloads.
+    pub suno_download_folder: Option<String>,
+    /// Default download format: mp3 or wav.
+    pub suno_download_format: String,
+    /// Hide tracks rated exactly 1 star. Off by default. Rating 0 stays unrated.
+    pub auto_hide_one_star: bool,
+    /// Artist name written into downloaded Suno files; empty uses the Suno handle.
+    pub suno_artist_name: Option<String>,
 }
 
 impl Default for Settings {
@@ -71,6 +83,12 @@ impl Default for Settings {
             replaygain_preamp: 0.0,
             theme: default_theme(),
             restore_session: true,
+            suno_sync_interval_min: 0,
+            suno_include_liked: false,
+            suno_download_folder: None,
+            suno_download_format: "mp3".into(),
+            auto_hide_one_star: false,
+            suno_artist_name: None,
         }
     }
 }
@@ -194,6 +212,7 @@ mod tests {
             replaygain_preamp: 1.5,
             theme: "dark".into(),
             restore_session: false,
+            ..Settings::default()
         };
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), s);

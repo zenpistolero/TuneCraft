@@ -42,10 +42,10 @@ fn es(e: rusqlite::Error) -> String {
 fn albums_from(search: &str) -> (String, Vec<String>) {
     let (from, args) = from_clause(search);
     let has_album = "t.album IS NOT NULL AND t.album <> ''";
-    let clause = if args.is_empty() {
-        format!("{from} WHERE {has_album}")
-    } else {
+    let clause = if from.contains(" WHERE ") {
         format!("{from} AND {has_album}")
+    } else {
+        format!("{from} WHERE {has_album}")
     };
     (clause, args)
 }
@@ -316,6 +316,9 @@ mod tests {
             genres: vec![],
             artists: vec![],
             albums: vec![],
+            show_hidden: false,
+            hidden_only: false,
+            source: String::new(),
         };
         assert_eq!(db.source_count(&lib).unwrap(), 7);
         assert_eq!(db.source_page(&lib, 0, 1).unwrap()[0].position, None);

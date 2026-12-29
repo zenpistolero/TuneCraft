@@ -18,6 +18,7 @@
 //! - [session]: window, view and paused-queue restore
 //! - [tags]: tag and cover-art writing with plan + undo
 //! - [ingest]: catalog, forensic audit, and safe organize / rename / quarantine
+//! - [suno]: Suno cloud library, streaming, lyrics and optional download
 
 mod api;
 pub mod art;
@@ -35,6 +36,7 @@ pub mod media;
 pub mod session;
 pub mod settings;
 pub mod stats;
+pub mod suno;
 pub mod tags;
 pub mod watch;
 
@@ -91,6 +93,8 @@ pub(crate) struct App {
     session: Mutex<Session>,
     /// Read-only ingest / forensic audit job.
     pub(crate) ingest: Arc<ingest::IngestState>,
+    /// Suno cloud library sync and credentials.
+    pub(crate) suno: Arc<suno::SunoState>,
 }
 
 /// Lets the API server reach the app state from its own threads.
@@ -134,6 +138,7 @@ impl App {
             watched_online: Mutex::new(Vec::new()),
             session: Mutex::new(session),
             ingest: Arc::new(ingest::IngestState::new()),
+            suno: Arc::new(suno::SunoState::new()),
         }
     }
 
@@ -1214,6 +1219,7 @@ fn browser_values(
             genres,
             artists,
             albums,
+            ..db::BrowserFilter::default()
         },
     )
 }
@@ -1238,7 +1244,8 @@ fn source_page(
 #[tauri::command]
 fn source_play(app: State<App>, source: Source, offset: i64) -> Result<(), String> {
     let paths = app.db()?.source_paths_from(&source, offset)?;
-    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    let db = app.db()?;
+    let paths = suno::resolve_paths(&db, &app.data_dir, &app.suno, paths)?;
     // A WMA as the first track with FFmpeg off: say so now (the UI offers to enable it) instead of
     // silently starting on the next track.
     if ffmpeg::active().is_none()
@@ -1542,6 +1549,154 @@ fn playlist_export(app: State<App>, id: i64, dest: String) -> Result<String, Str
     Ok(dest.display().to_string())
 }
 
+#[tauri::command]
+fn suno_status(app: State<App>) -> Result<serde_json::Value, String> {
+    let db = app.db()?;
+    Ok(suno::status_json(&app.data_dir, &db, &app.suno))
+}
+
+#[tauri::command]
+fn suno_connect(
+    app: State<App>,
+    token: Option<String>,
+    kind: Option<String>,
+    oauth: Option<bool>,
+    finish_oauth: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    if oauth.unwrap_or(false) {
+        let (url, _, _) = suno::auth::start_oauth(&app.data_dir)?;
+        return Ok(serde_json::json!({ "authorizeUrl": url }));
+    }
+    if finish_oauth.unwrap_or(false) {
+        suno::auth::finish_oauth(&app.data_dir)?;
+    } else if let Some(token) = token {
+        suno::connect_token(&app.data_dir, &token, kind.as_deref().unwrap_or(""))?;
+    } else {
+        return Err("paste a token or start Suno sign-in".into());
+    }
+    let db = app.db()?;
+    Ok(suno::status_json(&app.data_dir, &db, &app.suno))
+}
+
+#[tauri::command]
+fn suno_disconnect(app: State<App>) -> Result<(), String> {
+    suno::disconnect(&app.data_dir)
+}
+
+#[tauri::command]
+fn suno_sync(
+    app: State<App>,
+    include_liked: Option<bool>,
+) -> Result<suno::sync::SyncStatus, String> {
+    let liked = include_liked.unwrap_or_else(|| {
+        app.settings
+            .lock()
+            .ok()
+            .map(|s| s.suno_include_liked)
+            .unwrap_or(false)
+    });
+    suno::run_sync(&app.data_dir, &app.suno, liked)
+}
+
+#[tauri::command]
+fn suno_clip(app: State<App>, id: String) -> Result<serde_json::Value, String> {
+    suno::clip_json(&app.db()?, &id)
+}
+
+#[tauri::command]
+fn suno_lyrics(app: State<App>, id: String) -> Result<serde_json::Value, String> {
+    let db = app.db()?;
+    let client = suno::client_for(&app.data_dir, &app.suno)?;
+    suno::lyrics_json(&db, &client, &id)
+}
+
+#[tauri::command]
+fn suno_download_plan(
+    app: State<App>,
+    request: suno::download::DownloadRequest,
+) -> Result<suno::download::DownloadPlan, String> {
+    suno::download::plan(&app.db()?, &request)
+}
+
+#[tauri::command]
+fn suno_download_apply(
+    app: State<App>,
+    plan_id: String,
+    confirm: bool,
+    confirm_credit: Option<bool>,
+) -> Result<suno::download::DownloadPlan, String> {
+    let artist = app
+        .settings
+        .lock()
+        .ok()
+        .and_then(|s| s.suno_artist_name.clone());
+    let client = suno::client_for(&app.data_dir, &app.suno)?;
+    let mut db = app.db()?;
+    suno::download::apply(
+        &mut db,
+        &client,
+        &plan_id,
+        confirm,
+        confirm_credit.unwrap_or(false),
+        artist.as_deref(),
+    )
+}
+
+#[tauri::command]
+fn suno_download_undo(app: State<App>, plan_id: String) -> Result<(), String> {
+    suno::download::undo(&mut app.db()?, &plan_id)
+}
+
+#[tauri::command]
+fn suno_hide(app: State<App>, path: String, hidden: bool) -> Result<(), String> {
+    app.db()?.set_hidden_path(&path, hidden)
+}
+
+#[tauri::command]
+fn set_hidden(app: State<App>, path: String, hidden: bool) -> Result<(), String> {
+    app.db()?.set_hidden_path(&path, hidden)
+}
+
+#[tauri::command]
+fn suno_settings(
+    app: State<App>,
+    interval_min: Option<u32>,
+    include_liked: Option<bool>,
+    download_folder: Option<String>,
+    download_format: Option<String>,
+    auto_hide_one_star: Option<bool>,
+    artist_name: Option<String>,
+) -> Result<Settings, String> {
+    let mut s = app.settings.lock().map_err(|e| e.to_string())?;
+    if let Some(v) = interval_min {
+        s.suno_sync_interval_min = v;
+    }
+    if let Some(v) = include_liked {
+        s.suno_include_liked = v;
+    }
+    if let Some(v) = download_folder {
+        s.suno_download_folder = if v.is_empty() { None } else { Some(v) };
+    }
+    if let Some(v) = download_format {
+        s.suno_download_format = if v == "wav" {
+            "wav".into()
+        } else {
+            "mp3".into()
+        };
+    }
+    if let Some(v) = auto_hide_one_star {
+        s.auto_hide_one_star = v;
+        if v {
+            let _ = app.db()?.hide_one_star();
+        }
+    }
+    if let Some(v) = artist_name {
+        s.suno_artist_name = if v.is_empty() { None } else { Some(v) };
+    }
+    s.save(&app.data_dir)?;
+    Ok(s.clone())
+}
+
 /// Builds a tag/cover edit plan (preview only; music files are not written).
 #[tauri::command]
 fn tags_plan(app: State<App>, request: tags::PlanRequest) -> Result<tags::TagEditPlan, String> {
@@ -1574,7 +1729,18 @@ fn tags_history(app: State<App>, limit: Option<i64>) -> Result<Vec<db::TagBatchR
 /// Stored in the database only; the file's tags are never changed.
 #[tauri::command]
 fn set_rating(app: State<App>, path: String, rating: Option<i64>) -> Result<(), String> {
-    app.db()?.set_rating(&path, rating)
+    let db = app.db()?;
+    db.set_rating(&path, rating)?;
+    let auto = app
+        .settings
+        .lock()
+        .ok()
+        .map(|s| s.auto_hide_one_star)
+        .unwrap_or(false);
+    if auto && rating == Some(20) {
+        db.set_hidden_path(&path, true)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2011,7 +2177,19 @@ pub fn run() {
             status,
             api_info,
             api_set,
-            api_reset_token
+            api_reset_token,
+            suno_status,
+            suno_connect,
+            suno_disconnect,
+            suno_sync,
+            suno_clip,
+            suno_lyrics,
+            suno_download_plan,
+            suno_download_apply,
+            suno_download_undo,
+            suno_hide,
+            suno_settings,
+            set_hidden
         ])
         .run(tauri::generate_context!())
         .expect("error while running TuneCraft");

@@ -17,6 +17,12 @@ export interface Settings {
   replaygainPreamp?: number;
   theme?: "system" | "light" | "dark" | string;
   restoreSession?: boolean;
+  sunoSyncIntervalMin?: number;
+  sunoIncludeLiked?: boolean;
+  sunoDownloadFolder?: string | null;
+  sunoDownloadFormat?: string;
+  autoHideOneStar?: boolean;
+  sunoArtistName?: string | null;
 }
 export interface QueueItem {
   position: number;
@@ -66,6 +72,10 @@ export interface Track {
   dateAdded: number | null;
   /** Position in the playlist (playlist lists only). */
   position: number | null;
+  source?: string;
+  hidden?: boolean;
+  sunoId?: string | null;
+  downloaded?: boolean;
 }
 export interface PlayerStatus {
   state: "stopped" | "playing" | "paused";
@@ -275,7 +285,7 @@ export interface CoverJobStatus {
 }
 /** Anything shown as a list of tracks; the backend answers count, page and play for each. */
 export type Source =
-  | { kind: "library"; search: string; sorts: SortKey[]; genres?: string[]; artists?: string[]; albums?: string[] }
+  | { kind: "library"; search: string; sorts: SortKey[]; genres?: string[]; artists?: string[]; albums?: string[]; showHidden?: boolean; hiddenOnly?: boolean; source?: string }
   | { kind: "album"; albumArtist: string; album: string }
   | { kind: "playlist"; id: number };
 

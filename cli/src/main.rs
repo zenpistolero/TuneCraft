@@ -180,6 +180,66 @@ enum Cmd {
         #[command(subcommand)]
         cmd: IngestCmd,
     },
+    /// Suno cloud library: connect, sync, list, download, hide
+    Suno {
+        #[command(subcommand)]
+        cmd: SunoCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum SunoCmd {
+    /// Connection and sync status
+    Status,
+    /// Capabilities, including credit-spending actions that are coming soon
+    Capabilities,
+    /// Connect with an API key or suno.com token
+    Connect {
+        token: String,
+        #[arg(long)]
+        kind: Option<String>,
+    },
+    Disconnect,
+    /// Import or refresh the Suno library
+    Sync {
+        #[arg(long)]
+        liked: bool,
+    },
+    /// List stored Suno clips
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+    },
+    /// One clip's metadata
+    Get {
+        id: String,
+    },
+    /// Lyrics and alignment
+    Lyrics {
+        id: String,
+    },
+    /// Preview a download (does not write files)
+    DownloadPlan {
+        /// JSON: {"ids":["..."],"format":"mp3","folder":"..."}
+        options: String,
+    },
+    /// Apply a download plan
+    DownloadApply {
+        plan_id: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        confirm_credit: bool,
+    },
+    DownloadUndo {
+        plan_id: String,
+    },
+    Hide {
+        id: String,
+    },
+    Unhide {
+        id: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1075,12 +1135,77 @@ fn run(cli: &Cli, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
             return human(&reply, out).map_err(w);
         }
         Cmd::Ingest { cmd } => return ingest_cmd(cli, cmd, api, out),
+        Cmd::Suno { cmd } => return suno_cmd(cli, cmd, api, out),
         Cmd::Events | Cmd::Mcp => return Err("handled elsewhere".into()),
     };
     if json_out {
         writeln!(out, "{reply}").map_err(w)
     } else {
         human(&reply, out).map_err(w)
+    }
+}
+
+fn suno_cmd(cli: &Cli, cmd: &SunoCmd, api: &dyn Api, out: &mut dyn Write) -> Result<(), String> {
+    let reply = match cmd {
+        SunoCmd::Status => ok(api, "GET", "/v1/suno/status", None)?,
+        SunoCmd::Capabilities => ok(api, "GET", "/v1/suno/capabilities", None)?,
+        SunoCmd::Connect { token, kind } => ok(
+            api,
+            "POST",
+            "/v1/suno/connect",
+            Some(json!({ "token": token, "kind": kind })),
+        )?,
+        SunoCmd::Disconnect => ok(api, "POST", "/v1/suno/disconnect", Some(json!({})))?,
+        SunoCmd::Sync { liked } => ok(
+            api,
+            "POST",
+            "/v1/suno/sync",
+            Some(json!({ "includeLiked": liked })),
+        )?,
+        SunoCmd::List { limit } => ok(api, "GET", &format!("/v1/suno/clips?limit={limit}"), None)?,
+        SunoCmd::Get { id } => ok(api, "GET", &format!("/v1/suno/clips/{}", enc(id)), None)?,
+        SunoCmd::Lyrics { id } => ok(
+            api,
+            "GET",
+            &format!("/v1/suno/clips/{}/lyrics", enc(id)),
+            None,
+        )?,
+        SunoCmd::DownloadPlan { options } => ok(
+            api,
+            "POST",
+            "/v1/suno/download/plan",
+            Some(json_arg(options, "download plan")?),
+        )?,
+        SunoCmd::DownloadApply {
+            plan_id,
+            confirm,
+            confirm_credit,
+        } => {
+            if !confirm {
+                return Err("refusing to download without --confirm (preview with suno download-plan first)".into());
+            }
+            ok(
+                api,
+                "POST",
+                "/v1/suno/download/apply",
+                Some(
+                    json!({ "planId": plan_id, "confirm": true, "confirmCredit": confirm_credit }),
+                ),
+            )?
+        }
+        SunoCmd::DownloadUndo { plan_id } => ok(
+            api,
+            "POST",
+            "/v1/suno/download/undo",
+            Some(json!({ "planId": plan_id })),
+        )?,
+        SunoCmd::Hide { id } => ok(api, "POST", "/v1/suno/hide", Some(json!({ "id": id })))?,
+        SunoCmd::Unhide { id } => ok(api, "POST", "/v1/suno/unhide", Some(json!({ "id": id })))?,
+    };
+    if cli.json {
+        writeln!(out, "{reply}").map_err(|e| e.to_string())
+    } else {
+        writeln!(out, "{reply}").map_err(|e| e.to_string())
     }
 }
 
@@ -1797,6 +1922,14 @@ mod tests {
             "names resolve to ids"
         );
         assert!(run_args(&["--json", "status"]).1.starts_with('{'));
+        assert_eq!(
+            run_args(&["suno", "status"]).0,
+            vec!["GET /v1/suno/status "]
+        );
+        assert_eq!(
+            run_args(&["suno", "hide", "clip-a"]).0,
+            vec![r#"POST /v1/suno/hide {"id":"clip-a"}"#]
+        );
         assert_eq!(
             run_args(&[
                 "fetch-art",

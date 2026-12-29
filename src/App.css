@@ -365,4 +365,11 @@ button.primary { background: var(--tc-accent); color: white; border-color: var(-
 .help-i { width: 1.15rem; height: 1.15rem; border-radius: 50%; border: 1px solid var(--tc-border); background: var(--tc-surface); color: inherit; font: italic 0.75rem/1 serif; cursor: pointer; padding: 0; }
 .help-pop { position: absolute; z-index: 8; left: 1.3rem; top: 0; width: 18rem; padding: 0.5rem 0.6rem; background: var(--tc-modal-bg); color: var(--tc-modal-fg); border: 1px solid var(--tc-border); border-radius: 6px; box-shadow: 0 4px 16px var(--tc-shadow); display: flex; flex-direction: column; gap: 0.3rem; font-style: normal; font-weight: 400; }
 .dup-group { border-top: 1px solid var(--tc-border); padding-top: 0.4rem; margin-top: 0.4rem; }
+.suno-panel { width: 22rem; border-left: 1px solid var(--tc-border); padding: 0.6rem; overflow: auto; background: var(--tc-surface); }
+.suno-art { width: 100%; max-height: 14rem; object-fit: cover; border-radius: 6px; }
+.suno-meta { display: grid; grid-template-columns: 7rem 1fr; gap: 0.2rem 0.5rem; font-size: 0.9em; }
+.suno-meta dt { color: var(--tc-muted, #666); }
+.lyrics { margin-top: 0.6rem; }
+.lyric-now { background: var(--tc-accent, #fc6); }
+.library button.active { font-weight: 700; }
 

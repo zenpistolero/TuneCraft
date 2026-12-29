@@ -17,6 +17,55 @@ pub struct BrowserFilter {
     pub genres: Vec<String>,
     pub artists: Vec<String>,
     pub albums: Vec<String>,
+    /// Include hidden tracks in the normal library list.
+    pub show_hidden: bool,
+    /// Only hidden tracks (the Hidden smart view).
+    pub hidden_only: bool,
+    /// `local`, `suno`, or empty for every source.
+    pub source: String,
+}
+
+/// Split `hidden:true` / `hidden:false` / `source:suno` out of the search box.
+pub fn parse_search_flags(search: &str) -> (String, Option<bool>, Option<String>) {
+    let mut hidden = None;
+    let mut source = None;
+    let mut words = Vec::new();
+    for w in search.split_whitespace() {
+        let lower = w.to_ascii_lowercase();
+        if lower == "hidden:true" || lower == "hidden:1" {
+            hidden = Some(true);
+        } else if lower == "hidden:false" || lower == "hidden:0" {
+            hidden = Some(false);
+        } else if let Some(rest) = lower.strip_prefix("source:") {
+            if !rest.is_empty() {
+                source = Some(rest.to_string());
+            }
+        } else {
+            words.push(w);
+        }
+    }
+    (words.join(" "), hidden, source)
+}
+
+/// FROM/WHERE for the older search-only list (`Db::count` / `page`).
+pub fn library_from_search(search: &str) -> (String, Vec<String>) {
+    let (text, hidden, source) = parse_search_flags(search);
+    let filter = BrowserFilter {
+        search: text,
+        show_hidden: hidden == Some(true),
+        hidden_only: hidden == Some(true),
+        source: source.unwrap_or_default(),
+        ..BrowserFilter::default()
+    };
+    let (sql, args) = library_from(&filter);
+    let args = args
+        .into_iter()
+        .map(|v| match v {
+            Value::Text(s) => s,
+            other => format!("{other:?}"),
+        })
+        .collect();
+    (sql, args)
 }
 
 fn es(e: rusqlite::Error) -> String {
@@ -25,10 +74,11 @@ fn es(e: rusqlite::Error) -> String {
 
 /// SQL FROM/WHERE and bound values for a library list with optional search and browser filters.
 pub fn library_from(filter: &BrowserFilter) -> (String, Vec<Value>) {
+    let (text, flag_hidden, flag_source) = parse_search_flags(&filter.search);
     let mut args: Vec<Value> = Vec::new();
     let mut sql = String::from("FROM tracks t LEFT JOIN user_data u ON u.path = t.path");
     let mut clauses: Vec<String> = Vec::new();
-    if let Some(q) = fts_query(&filter.search) {
+    if let Some(q) = fts_query(&text) {
         sql.push_str(" JOIN tracks_fts ON tracks_fts.rowid = t.id");
         clauses.push("tracks_fts MATCH ?".into());
         args.push(Value::Text(q));
@@ -36,6 +86,22 @@ pub fn library_from(filter: &BrowserFilter) -> (String, Vec<Value>) {
     push_in(&mut clauses, &mut args, "t.genre", &filter.genres);
     push_in(&mut clauses, &mut args, "t.artist", &filter.artists);
     push_in(&mut clauses, &mut args, "t.album", &filter.albums);
+    let hidden_only = filter.hidden_only || flag_hidden == Some(true);
+    let show_hidden = filter.show_hidden || flag_hidden == Some(true);
+    if hidden_only {
+        clauses.push("COALESCE(u.hidden, 0) = 1".into());
+    } else if !show_hidden || flag_hidden == Some(false) {
+        clauses.push("COALESCE(u.hidden, 0) = 0".into());
+    }
+    let source = if !filter.source.is_empty() {
+        filter.source.as_str()
+    } else {
+        flag_source.as_deref().unwrap_or("")
+    };
+    if !source.is_empty() {
+        clauses.push("COALESCE(t.source, 'local') = ?".into());
+        args.push(Value::Text(source.to_string()));
+    }
     if !clauses.is_empty() {
         sql.push_str(" WHERE ");
         sql.push_str(&clauses.join(" AND "));
@@ -157,6 +223,7 @@ mod tests {
             genres: vec!["Jazz".into()],
             artists: vec!["Beta".into()],
             albums: vec!["Three".into()],
+            ..BrowserFilter::default()
         };
         let (from, args) = library_from(&search);
         let n: i64 = db

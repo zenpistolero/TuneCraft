@@ -503,6 +503,105 @@ pub fn definitions() -> Vec<Value> {
             ),
         ),
         tool(
+            "suno_status",
+            "Suno connection, clip count and sync progress. Never returns credentials.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "suno_capabilities",
+            "Lists Suno read/download actions. Generate, cover, extend, stems and mashup are coming soon and refused.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "suno_connect",
+            "Connect Suno with a user-supplied API key or suno.com token. The token is stored locally and never logged.",
+            obj(
+                json!({
+                    "token": {"type": "string"},
+                    "kind": {"type": "string", "description": "api_key or oauth"}
+                }),
+                &["token"],
+            ),
+        ),
+        tool(
+            "suno_disconnect",
+            "Forget the stored Suno credentials. Does not delete songs on suno.com or in the TuneCraft library.",
+            obj(json!({}), &[]),
+        ),
+        tool(
+            "suno_sync",
+            "Import or refresh the Suno library. Writes only the TuneCraft database and art cache, never the music folder.",
+            obj(json!({"includeLiked": {"type": "boolean"}}), &[]),
+        ),
+        tool(
+            "suno_list",
+            "List Suno clips stored in the TuneCraft library.",
+            obj(
+                json!({"limit": {"type": "integer"}, "offset": {"type": "integer"}}),
+                &[],
+            ),
+        ),
+        tool(
+            "suno_get",
+            "Get one Suno clip's metadata, lineage and memberships.",
+            obj(json!({"id": {"type": "string"}}), &["id"]),
+        ),
+        tool(
+            "suno_lyrics",
+            "Plain lyrics and cached word alignment for a Suno clip.",
+            obj(json!({"id": {"type": "string"}}), &["id"]),
+        ),
+        tool(
+            "suno_download_plan",
+            "Preview downloading Suno clips into a folder. Does not write files.",
+            obj(
+                json!({
+                    "ids": {"type": "array", "items": {"type": "string"}},
+                    "format": {"type": "string"},
+                    "folder": {"type": "string"}
+                }),
+                &["ids", "folder"],
+            ),
+        ),
+        tool(
+            "suno_download_apply",
+            "Apply a previewed Suno download. Requires planId and confirm:true. May spend a download credit only with confirmCredit:true.",
+            obj(
+                json!({
+                    "planId": {"type": "string"},
+                    "confirm": {"type": "boolean"},
+                    "confirmCredit": {"type": "boolean"}
+                }),
+                &["planId", "confirm"],
+            ),
+        ),
+        tool(
+            "suno_download_undo",
+            "Undo an applied Suno download: delete the files that plan created.",
+            obj(json!({"planId": {"type": "string"}}), &["planId"]),
+        ),
+        tool(
+            "suno_hide",
+            "Hide a track in TuneCraft only. Does not change suno.com. Rating is left alone.",
+            obj(
+                json!({"id": {"type": "string"}, "path": {"type": "string"}}),
+                &[],
+            ),
+        ),
+        tool(
+            "suno_unhide",
+            "Unhide a track in TuneCraft.",
+            obj(
+                json!({"id": {"type": "string"}, "path": {"type": "string"}}),
+                &[],
+            ),
+        ),
+        tool(
+            "suno_generate",
+            "Coming soon. Spends Suno credits and is refused in this milestone.",
+            obj(json!({}), &[]),
+        ),
+        tool(
             "fetch_art",
             "Look up album cover art online (MusicBrainz and the Cover Art Archive). With albumArtist and album, fetches that one album now. With missing: true, starts the background search for every album that has no cover (retryNone also searches again where an earlier search found nothing). With cancel: true, stops that search after the current album. With no arguments, returns progress and how many covers are saved. Refused while Online covers is off in the app; this tool does not turn that on. Music files are never written (images stay in the app data folder). Local art still wins for display. MusicBrainz is limited to about one request per second.",
             obj(
@@ -531,6 +630,16 @@ fn need_i64(args: &Value, k: &str) -> Result<i64, String> {
 
 fn need_s(args: &Value, k: &str) -> Result<String, String> {
     s(args, k).ok_or_else(|| format!("{k} is required"))
+}
+
+fn suno_id(args: &Value) -> Result<String, String> {
+    if let Some(id) = s(args, "id") {
+        return Ok(id);
+    }
+    if let Some(n) = args.get("id").and_then(Value::as_i64) {
+        return Ok(n.to_string());
+    }
+    Err("id is required".into())
 }
 
 fn track_arg(args: &Value) -> Result<String, String> {
@@ -810,6 +919,38 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
             Some(json!({})),
         ),
         "ingest_list_quarantine" => ("GET", "/v1/ingest/quarantine".into(), None),
+        "suno_status" => ("GET", "/v1/suno/status".into(), None),
+        "suno_capabilities" => ("GET", "/v1/suno/capabilities".into(), None),
+        "suno_connect" => ("POST", "/v1/suno/connect".into(), body()),
+        "suno_disconnect" => ("POST", "/v1/suno/disconnect".into(), Some(json!({}))),
+        "suno_sync" => ("POST", "/v1/suno/sync".into(), body()),
+        "suno_list" => (
+            "GET",
+            format!(
+                "/v1/suno/clips{}",
+                query(&[
+                    ("limit", num_s(args, "limit")),
+                    ("offset", num_s(args, "offset"))
+                ])
+            ),
+            None,
+        ),
+        "suno_get" => (
+            "GET",
+            format!("/v1/suno/clips/{}", enc(&suno_id(args)?)),
+            None,
+        ),
+        "suno_lyrics" => (
+            "GET",
+            format!("/v1/suno/clips/{}/lyrics", enc(&suno_id(args)?)),
+            None,
+        ),
+        "suno_download_plan" => ("POST", "/v1/suno/download/plan".into(), body()),
+        "suno_download_apply" => ("POST", "/v1/suno/download/apply".into(), body()),
+        "suno_download_undo" => ("POST", "/v1/suno/download/undo".into(), body()),
+        "suno_hide" => ("POST", "/v1/suno/hide".into(), body()),
+        "suno_unhide" => ("POST", "/v1/suno/unhide".into(), body()),
+        "suno_generate" => ("POST", "/v1/suno/generate".into(), Some(json!({}))),
         "ingest_restore_quarantine" => (
             "POST",
             format!("/v1/ingest/quarantine/{}/restore", need_i64(args, "id")?),

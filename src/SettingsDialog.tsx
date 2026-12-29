@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ProgressLine, mb, useFfmpeg } from "./ffmpeg";
+import { HelpTip } from "./HelpTip";
 import type { LibraryRoot, RelinkLogRow, Settings } from "./types";
 import { applyTheme, normalizeTheme, type Theme } from "./theme";
 
 /** The Settings window. It will grow more tabs (see ROADMAP.md). */
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const [tab, setTab] = useState<"formats" | "library" | "playback" | "appearance">("formats");
+  const [tab, setTab] = useState<"formats" | "library" | "playback" | "appearance" | "suno">("formats");
   const { status, progress, error, setError, refresh, install } = useFfmpeg();
   const act = (cmd: string, args?: Record<string, unknown>) =>
     invoke(cmd, args).then(() => setError(null)).catch((e) => setError(String(e))).finally(refresh);
@@ -37,6 +38,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <button className={"tab" + (tab === "appearance" ? " active" : "")} onClick={() => setTab("appearance")}>
             Appearance
           </button>
+          <button className={"tab" + (tab === "suno" ? " active" : "")} onClick={() => setTab("suno")}>
+            Suno
+          </button>
         </div>
         {tab === "library" ? (
           <LibraryTab />
@@ -44,6 +48,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <PlaybackTab />
         ) : tab === "appearance" ? (
           <AppearanceTab />
+        ) : tab === "suno" ? (
+          <SunoTab />
         ) : (
         <section>
           <h3>Extra formats (FFmpeg)</h3>
@@ -345,6 +351,127 @@ function LibraryTab() {
           ))}
         </ul>
       )}
+    </section>
+  );
+}
+
+function SunoTab() {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [status, setStatus] = useState<{ connected?: boolean; kind?: string; clipCount?: number; libraryNeedsSignIn?: boolean } | null>(null);
+  const [token, setToken] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const refresh = () => {
+    invoke<Settings>("get_settings").then(setSettings).catch((e) => setError(String(e)));
+    invoke<typeof status>("suno_status").then(setStatus).catch((e) => setError(String(e)));
+  };
+  useEffect(refresh, []);
+  const save = (patch: Record<string, unknown>) =>
+    invoke<Settings>("suno_settings", patch).then(setSettings).catch((e) => setError(String(e)));
+  if (!settings) return <p>Loading…</p>;
+  return (
+    <section>
+      <h3>Suno</h3>
+      <p className="muted">
+        Every generation you own is imported as a streamable cloud track. Nothing is written to disk until you download.
+        TuneCraft cannot delete or trash songs on suno.com (the API has no delete). Hide is TuneCraft-only.
+      </p>
+      <p>
+        {status?.connected ? `Connected (${status.kind || "token"}), ${status.clipCount ?? 0} clips` : "Not connected"}
+        {status?.libraryNeedsSignIn ? " — an API key may not list the full library; sign in with Suno for library:read." : ""}
+      </p>
+      <label className="opt-row">
+        Token or API key
+        <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
+        <HelpTip
+          label="Connect Suno"
+          does="Stores your API key or suno.com sign-in token locally (app data, not the music folder) and uses it to read your library."
+          doesNot="Never deletes or changes anything on suno.com. Never logs the token. An API key may get 403 on library listing; a suno.com sign-in with library:read unlocks My Songs."
+          touchesDisk={true}
+          usesNetwork={true}
+        />
+      </label>
+      <div className="ff-buttons">
+        <button type="button" onClick={() => invoke("suno_connect", { token, kind: token.startsWith("sk_") ? "api_key" : "oauth" }).then(refresh).catch((e) => setError(String(e)))}>
+          Connect
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            invoke<{ authorizeUrl: string }>("suno_connect", { oauth: true })
+              .then((v) => {
+                window.open(v.authorizeUrl, "_blank");
+                return invoke("suno_connect", { finishOauth: true });
+              })
+              .then(refresh)
+              .catch((e) => setError(String(e)))
+          }
+        >
+          Sign in with Suno
+        </button>
+        <button type="button" onClick={() => invoke("suno_disconnect").then(refresh).catch((e) => setError(String(e)))}>
+          Disconnect
+        </button>
+        <button type="button" onClick={() => invoke("suno_sync", { includeLiked: settings.sunoIncludeLiked }).then(refresh).catch((e) => setError(String(e)))}>
+          Sync now
+        </button>
+      </div>
+      <label className="opt-row">
+        Sync interval (minutes, 0 = manual / on start)
+        <input
+          type="number"
+          min={0}
+          value={settings.sunoSyncIntervalMin ?? 0}
+          onChange={(e) => save({ intervalMin: Number(e.target.value) || 0 })}
+        />
+        <HelpTip label="Sync interval" does="Re-reads new and changed clips on this interval." doesNot="Never writes music files and never spends generation credits." touchesDisk={true} usesNetwork={true} />
+      </label>
+      <label className="opt-row">
+        <input type="checkbox" checked={!!settings.sunoIncludeLiked} onChange={(e) => save({ includeLiked: e.target.checked })} />
+        Include liked songs by others (not owned)
+        <HelpTip label="Liked songs" does="Also imports songs you liked that other people made, marked not-owned." doesNot="Does not change likes on suno.com." touchesDisk={true} usesNetwork={true} />
+      </label>
+      <label className="opt-row">
+        Download folder
+        <input
+          value={settings.sunoDownloadFolder ?? ""}
+          onChange={(e) => save({ downloadFolder: e.target.value })}
+        />
+        <button
+          type="button"
+          onClick={async () => {
+            const dir = await open({ directory: true, title: "Suno download folder" });
+            if (typeof dir === "string") save({ downloadFolder: dir });
+          }}
+        >
+          Choose…
+        </button>
+        <HelpTip label="Download folder" does="Optional downloads are planned into this folder with the organizer filename template." doesNot="Connecting Suno never writes here. Downloads need preview and confirm." touchesDisk={true} usesNetwork={true} />
+      </label>
+      <label className="opt-row">
+        Default format
+        <select value={settings.sunoDownloadFormat ?? "mp3"} onChange={(e) => save({ downloadFormat: e.target.value })}>
+          <option value="mp3">MP3</option>
+          <option value="wav">WAV</option>
+        </select>
+        <HelpTip label="Download format" does="Chooses MP3 or WAV for optional downloads." doesNot="Streaming still uses Suno's stream endpoint and does not download into the music folder." touchesDisk={false} usesNetwork={false} />
+      </label>
+      <label className="opt-row">
+        Artist name on downloads
+        <input value={settings.sunoArtistName ?? ""} onChange={(e) => save({ artistName: e.target.value })} />
+        <HelpTip label="Artist name" does="Written as the artist tag on downloaded files. Empty uses your Suno handle." doesNot="Does not change the song on suno.com." touchesDisk={false} usesNetwork={false} />
+      </label>
+      <label className="opt-row">
+        <input type="checkbox" checked={!!settings.autoHideOneStar} onChange={(e) => save({ autoHideOneStar: e.target.checked })} />
+        Auto-hide songs rated 1 star
+        <HelpTip
+          label="Auto-hide 1 star"
+          does="When on, rating a song 1 star also hides it in TuneCraft. Hidden songs stay searchable with hidden:true."
+          doesNot="Does not change the rating scale (0 is still unrated) and does not hide or delete anything on suno.com."
+          touchesDisk={false}
+          usesNetwork={false}
+        />
+      </label>
+      {error && <p className="error">{error}</p>}
     </section>
   );
 }
